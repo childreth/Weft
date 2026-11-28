@@ -8,7 +8,7 @@ import type { AgentIdentity, AgentRoster } from './agents';
 import { ROOM_NAME, type RoomRegistry } from './room';
 import { SERVER_INSTRUCTIONS, compact, createMcpServer, type ToolServices } from './tools';
 import type { TraceLog, TraceLost, TraceMessage, TraceTurn } from './traces';
-import { SMALL_TOOLS, parentsText, profileFor, selectionParts, smallSelection, smallSystemPrompt, smallTool, type ProfileName } from './profiles';
+import { parentsText, profileFor, selectionParts, smallSelection, smallSystemPrompt, smallTools, type ProfileName } from './profiles';
 
 /**
  * In-editor assistant backed by an Ollama model: local, or an Ollama cloud
@@ -347,6 +347,9 @@ function recent(history: ChatMessage[]): ChatMessage[] {
   return history;
 }
 
+/** Matches an Ollama model name with or without its implicit `:latest` tag. */
+const sameModel = (a: string | undefined, b: string) => a === b || a === `${b}:latest`;
+
 export class Assistant {
   private readonly sessions = new Map<string, Session>();
   private readonly sweep: NodeJS.Timeout;
@@ -374,7 +377,7 @@ export class Assistant {
       const res = await fetch(`${this.ollamaUrl}/api/ps`, { signal });
       if (!res.ok) return undefined;
       const { models } = (await res.json()) as { models?: Array<{ name?: string; model?: string; context_length?: number }> };
-      return models?.find((m) => m.name === model || m.model === model)?.context_length;
+      return models?.find((m) => sameModel(m.name, model) || sameModel(m.model, model))?.context_length;
     } catch {
       return undefined;
     }
@@ -480,8 +483,8 @@ ${selection}`;
       send(e);
     };
     try {
-      const info = (await this.models(signal).catch(() => [])).find((m) => m.name === req.model);
-      const tools = profile === 'small' ? session.tools.filter((t) => SMALL_TOOLS.includes(t.function.name)).map(smallTool) : toolsFor(session.tools, info);
+      const info = (await this.models(signal).catch(() => [])).find((m) => sameModel(m.name, req.model));
+      const tools = profile === 'small' ? smallTools(session.tools, { canUndo: depth > 0 }) : toolsFor(session.tools, info);
       outcome.tools = tools;
       outcome.cloud = !!info?.cloud;
       // Snapshot the selection once: re-reading it after edits makes models think their change was already there.
@@ -561,11 +564,13 @@ ${selection}`;
           const args = unstringifyArgs(parseArgs(call.function.arguments), tools.find((t) => t.function.name === name));
           emit({ type: 'tool', name, args });
           // Small models loop on the same call; its result is already in the history.
+          // A successful edit changes the document, so reads after it aren't repeats.
           const key = `${name} ${JSON.stringify(args)}`;
           if (seen.has(key)) repeats++;
           const text = seen.has(key)
             ? { text: 'You already made this exact call in this turn; its result is above. Use it, try something different, or answer the user.', isError: true, images: [] }
             : await this.callTool(session, tools, name, injectArgs(args, session.injects.get(name) ?? [], req));
+          if (!text.isError && !READ_TOOL.test(name)) seen.clear();
           seen.add(key);
           emit({ type: 'tool_result', name, ok: !text.isError, text: text.text.slice(0, 400) });
           resultLimit ??= info?.cloud ? MAX_CLOUD_TOOL_RESULT_CHARS : toolResultLimit(await this.loadedContext(req.model, signal));

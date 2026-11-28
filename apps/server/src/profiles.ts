@@ -1,10 +1,12 @@
+import { TEXT_ROLES } from '@weft/core';
+
 /**
  * Prompt profiles: what Assist sends a model. `full` is the normal prompt (the
  * server instructions, every tool with its whole description, the selection
  * with every style), written for a general model that has to be told how Weft
  * works each time. `small` is for a model fine-tuned on Weft: a few lines of
  * instructions, the tools quick fixes need with one-line descriptions, and the
- * selection with only the styles that decide layout. What it learned replaces
+ * selection with only layout, text and background styles. What it learned replaces
  * what the full prompt explains.
  *
  * A model is trained on what it will be sent, so Assist (for a tuned model) and
@@ -25,34 +27,51 @@ export function profileFor(model: string, requested?: string): ProfileName {
 
 /**
  * The tools a quick fix uses: change layers, wrap them (`adopt`), remove them,
- * read more when the selection isn't enough, and measure what the browser drew
- * (`get_layout`: overflow and real sizes, which stored styles don't show; the
- * second most used tool in traces). `delete_nodes` and `get_canvas` are there
- * partly so the model still has to choose.
+ * revert its last change (`undo_agent_change`), read more when the selection
+ * isn't enough, and measure what the browser drew (`get_layout`: overflow and
+ * real sizes, which stored styles don't show; the second most used tool in
+ * traces). `delete_nodes` and `get_canvas` are there partly so the model still
+ * has to choose.
  */
-export const SMALL_TOOLS: readonly string[] = ['update_nodes', 'create_nodes', 'delete_nodes', 'get_canvas', 'get_layout'];
+export const SMALL_TOOLS: readonly string[] = ['update_nodes', 'create_nodes', 'delete_nodes', 'undo_agent_change', 'get_canvas', 'get_layout'];
 
-/** Styles that decide how layers are laid out: what a layout fix reads. Colour, type and decoration are left out. */
-const LAYOUT_STYLE = /^(display|position|inset|top|right|bottom|left|zIndex|flex.*|grid.*|gap|rowGap|columnGap|align.*|justify.*|place.*|order|(min|max)?(Width|Height)|width|height|overflow.*|padding.*|margin.*|boxSizing|aspectRatio|listStyle.*)$/;
+/**
+ * Picks and trims the small profile's tools. `undo_agent_change` is only
+ * offered when the session already has an edit to revert (`canUndo`), so a
+ * small model can't misfire it on a fresh single-turn request ("this used to
+ * be laid out properly").
+ */
+export function smallTools<T extends { function: { name: string; description: string; parameters: Json } }>(
+  tools: readonly T[],
+  options?: { canUndo?: boolean },
+): T[] {
+  return tools
+    .filter((t) => SMALL_TOOLS.includes(t.function.name) && (options?.canUndo || t.function.name !== 'undo_agent_change'))
+    .map(smallTool);
+}
+
+/** Styles that decide layout, text styling and surfaces (for hairline grids and contrast). Other decoration is left out. */
+const SMALL_STYLE =
+  /^(display|position|inset|top|right|bottom|left|zIndex|flex.*|grid.*|gap|rowGap|columnGap|align.*|justify.*|place.*|order|(min|max)?(Width|Height)|width|height|overflow.*|padding.*|margin.*|boxSizing|aspectRatio|listStyle.*|fontSize|fontWeight|lineHeight|letterSpacing|color|textAlign|backgroundColor)$/;
 
 type Json = Record<string, unknown>;
 
-const layoutOnly = (styles: unknown): Json | undefined => {
+const smallStyles = (styles: unknown): Json | undefined => {
   if (!styles || typeof styles !== 'object') return undefined;
-  const kept = Object.fromEntries(Object.entries(styles as Json).filter(([name]) => LAYOUT_STYLE.test(name)));
+  const kept = Object.fromEntries(Object.entries(styles as Json).filter(([name]) => SMALL_STYLE.test(name)));
   return Object.keys(kept).length ? kept : undefined;
 };
 
-/** A selected layer (as `compact` gives it) with only its layout styles, here and in its breakpoints; states are dropped. */
+/** A selected layer (as `compact` gives it) with only its layout, text and background styles, here and in its breakpoints; states are dropped. */
 export function smallSelection(node: Json): Json {
   const out: Json = {};
   for (const [key, value] of Object.entries(node)) {
     if (key === 'states') continue;
     if (key === 'styles') {
-      const kept = layoutOnly(value);
+      const kept = smallStyles(value);
       if (kept) out.styles = kept;
     } else if (key === 'breakpoints' && value && typeof value === 'object') {
-      const kept = Object.fromEntries(Object.entries(value as Json).flatMap(([bp, styles]) => (layoutOnly(styles) ? [[bp, layoutOnly(styles)]] : [])));
+      const kept = Object.fromEntries(Object.entries(value as Json).flatMap(([bp, styles]) => (smallStyles(styles) ? [[bp, smallStyles(styles)]] : [])));
       if (Object.keys(kept).length) out.breakpoints = kept;
     } else if (key === 'children' && Array.isArray(value)) out.children = value.map((c) => smallSelection(c as Json));
     else if (key === 'parent' && value && typeof value === 'object') out.parent = smallSelection(value as Json);
@@ -104,9 +123,10 @@ export function parentsText(parents: Json[]): string {
 export function smallSystemPrompt(selected: Json[]): string {
   const { layers, parents } = selectionParts(selected);
   const selection = selected.length
-    ? `Selected layers ("this", "these" and "it" mean them), with their layout styles:\n${JSON.stringify(layers)}${parentsText(parents)}`
+    ? `Selected layers ("this", "these" and "it" mean them), with their layout and text styles:\n${JSON.stringify(layers)}${parentsText(parents)}`
     : 'Nothing is selected. Call get_canvas to read the document.';
   return `You make small fixes to a design in Weft, whose layers are HTML elements styled with CSS. Make the change the user asks for in as few calls as possible, using node ids exactly as given. Then say in one sentence what you changed.
+Text roles are ${TEXT_ROLES.join(', ')}: set fontSize, fontWeight, lineHeight and letterSpacing to var(--font-size-<role>), var(--font-weight-<role>), var(--line-height-<role>) and var(--letter-spacing-<role>); for colors use tokens like var(--color-on-surface), var(--color-on-surface-variant) or var(--color-primary).
 
 ${selection}`;
 }

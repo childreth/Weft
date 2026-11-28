@@ -28,6 +28,12 @@ export interface CheckContext {
   after: Layout;
   /** Undo steps the turn left. */
   edits: number;
+  /** The document after the model's turn, for checking tokens and non-box styles. */
+  doc?: GridDocument;
+  /** Tool names called in this turn, in order. */
+  calls?: string[];
+  /** Document snapshot before Turn 1, for verifying multi-turn undo. */
+  beforeDoc?: Map<string, string>;
 }
 
 export interface Breakage {
@@ -46,12 +52,19 @@ export interface Breakage {
   apply(doc: GridDocument, node: SceneNode, before: Layout): Record<string, string> | void;
   /** The prompts read as well with the children selected as with the layer ("these"): a person may select either. */
   childrenSelectable?: boolean;
+  /** Also measure visible grandchildren (needed to measure interior padding of grid cells). */
+  includeGrandchildren?: boolean;
   /** Nothing to see when it's applied (the control): skip the check that it changed the page. */
   invisible?: boolean;
   /** What a person would say, vague to specific. */
   prompts: string[];
   /** Why the fix didn't work, or undefined when it did. */
   check(ctx: CheckContext): string | undefined;
+  /** Optional second turn in the same session (e.g. asking to undo the first turn). */
+  followUp?: {
+    prompts: string[];
+    check(ctx: CheckContext): string | undefined;
+  };
 }
 
 const ORIGIN = 'local';
@@ -72,6 +85,56 @@ function inComponent(doc: GridDocument, n: SceneNode): boolean {
 function layers(doc: GridDocument): SceneNode[] {
   return doc.getNodes().filter((n) => n.parentId !== null && n.type !== 'text' && !n.instance && !n.hidden && !inComponent(doc, n));
 }
+
+/** Visible, non-icon text layers outside components and instances. */
+function textLayers(doc: GridDocument): SceneNode[] {
+  return doc
+    .getNodes()
+    .filter(
+      (n) =>
+        n.parentId !== null &&
+        n.type === 'text' &&
+        !n.instance &&
+        !n.hidden &&
+        !inComponent(doc, n) &&
+        (n.text?.trim().length ?? 0) >= 3 &&
+        !/material-symbols/i.test(n.styles.fontFamily ?? ''),
+    );
+}
+
+/** Deterministic index from a node id, so apply() and check() agree without touching the seeded PRNG. */
+function hashId(id: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i++) h = Math.imul(h ^ id.charCodeAt(i), 16777619);
+  return h >>> 0;
+}
+
+const HEADING_ROLES = new Set(['h1', 'h2', 'h3', 'h4']);
+const BODY_ROLES = ['body-lg', 'body-sm', 'label', 'caption'] as const;
+function targetTextRole(n: SceneNode): string {
+  return HEADING_ROLES.has(n.tag) ? n.tag : BODY_ROLES[hashId(n.id) % BODY_ROLES.length]!;
+}
+
+const COLOR_GOALS = [
+  { token: 'var(--color-on-surface-variant)', broken: 'var(--color-error)', ask: 'Mute this text so it looks secondary.' },
+  { token: 'var(--color-primary)', broken: 'var(--color-on-surface-variant)', ask: 'Give this text the primary accent color.' },
+  { token: 'var(--color-on-surface)', broken: 'var(--color-on-surface-variant)', ask: 'Make this regular body text color, not muted.' },
+] as const;
+const colorGoalFor = (n: SceneNode) => COLOR_GOALS[hashId(n.id) % COLOR_GOALS.length]!;
+
+type TextTweak = 'align-center' | 'align-left' | 'bold' | 'line-height' | 'letter-spacing';
+function textTweakFor(n: SceneNode): TextTweak {
+  const pool: TextTweak[] = (n.text?.trim().length ?? 0) >= 30
+    ? ['align-center', 'align-left', 'bold', 'line-height', 'letter-spacing']
+    : ['align-center', 'align-left', 'bold', 'letter-spacing'];
+  return pool[hashId(n.id) % pool.length]!;
+}
+
+const pxNumber = (v: string | undefined): number | undefined => {
+  if (!v) return undefined;
+  const m = v.match(/-?\d+(?:\.\d+)?/);
+  return m ? Number(m[0]) : undefined;
+};
 
 // ── Reading the measured page ────────────────────────────────────────────────
 
@@ -264,3 +327,214 @@ export const BREAKAGES: Breakage[] = [
     check: (ctx) => (ctx.edits === 0 ? undefined : `edited a layout that wasn't broken (${ctx.edits} edits)`),
   },
 ];
+
+/**
+ * Round-2 breakages kept separate from `BREAKAGES` so frozen layout evals
+ * (seed 777) draw the exact same 60 breakages as before. Select with `--only`
+ * or `--all` in `generate.mts`.
+ */
+export const EXTRA_BREAKAGES: Breakage[] = [
+  {
+    name: 'hairline-grid',
+    ready: hasColumns,
+    childrenSelectable: true,
+    includeGrandchildren: true,
+    weight: 2,
+    candidates: (doc) =>
+      layers(doc).filter((n) => {
+        if (!isGrid(n)) return false;
+        const cells = shown(doc, n).filter((c) => c.type !== 'text');
+        return cells.length >= 2 && cells.filter((c) => shown(doc, c).length >= 1).length >= 2;
+      }),
+    apply: (doc, n) => {
+      doc.updateNode(
+        n.id,
+        {
+          styles: {
+            gap: '1px',
+            rowGap: null,
+            columnGap: null,
+            backgroundColor: n.styles.backgroundColor || 'var(--color-outline-variant)',
+          },
+        },
+        ORIGIN,
+      );
+      for (const cell of shown(doc, n).filter((c) => c.type !== 'text')) {
+        const clearPadding = Object.fromEntries(Object.keys(cell.styles).filter((k) => k.startsWith('padding')).map((k) => [k, null]));
+        doc.updateNode(
+          cell.id,
+          {
+            styles: {
+              ...clearPadding,
+              padding: '2px',
+              backgroundColor: cell.styles.backgroundColor || 'var(--color-surface)',
+            },
+          },
+          ORIGIN,
+        );
+      }
+    },
+    prompts: [
+      'Give these cells more breathing room.',
+      'The grid cells feel cramped, give them more room.',
+      'Too tight inside these tiles, give them more room.',
+      'Give these more room.',
+      'Add more breathing room inside the grid items without breaking the hairline dividers.',
+    ],
+    check: (ctx) => {
+      const [wasCols, nowCols] = [columns(boxes(ctx.before, ctx.children)), columns(boxes(ctx.after, ctx.children))];
+      if (nowCols !== wasCols) return `${nowCols} columns, were ${wasCols}`;
+      const gap = spacing(boxes(ctx.after, ctx.children));
+      if (gap === undefined) return 'cells not measured';
+      if (gap > 2.5) return `grid gap grew to ${Math.round(gap)}px (broke hairline grid; add padding to cells instead)`;
+      if (!ctx.doc) return 'missing document';
+      let checked = 0;
+      for (const cellId of ctx.children) {
+        const cellBox = ctx.after.get(cellId)?.box;
+        const brokenBox = ctx.broken.get(cellId)?.box;
+        const grandkids = ctx.doc.getChildren(cellId).filter((c) => !c.hidden).map((c) => c.id);
+        if (!cellBox || !brokenBox || grandkids.length === 0) continue;
+        const brokenInset = inset(brokenBox, boxes(ctx.broken, grandkids));
+        const nowInset = inset(cellBox, boxes(ctx.after, grandkids));
+        if (brokenInset === undefined || nowInset === undefined) continue;
+        checked++;
+        if (nowInset < Math.max(8, brokenInset + 6)) {
+          return `cell ${cellId} inset is ${Math.round(nowInset)}px (was ${Math.round(brokenInset)}px); cells still cramped`;
+        }
+      }
+      return checked > 0 ? undefined : 'no measurable cells';
+    },
+  },
+  {
+    name: 'text-role',
+    weight: 2,
+    candidates: textLayers,
+    apply: (doc, n) => {
+      const role = targetTextRole(n);
+      const wrong = HEADING_ROLES.has(role)
+        ? { fontSize: '12px', fontWeight: '400', lineHeight: '1.5', letterSpacing: '0px' }
+        : { fontSize: '36px', fontWeight: '800', lineHeight: '1', letterSpacing: '-0.04em' };
+      doc.updateNode(n.id, { styles: wrong }, ORIGIN);
+      return { role };
+    },
+    prompts: [
+      'Give this the {role} text role.',
+      'Style this as {role} text.',
+      'Fix the typography here — it should use the {role} role.',
+      'Apply the {role} text style to this.',
+    ],
+    check: (ctx) => {
+      const node = ctx.doc?.getNode(ctx.target);
+      if (!node) return 'missing node';
+      const role = targetTextRole(node);
+      const s = node.styles;
+      if (s.fontSize !== `var(--font-size-${role})`) return `fontSize is ${s.fontSize ?? 'unset'}, expected var(--font-size-${role})`;
+      if (s.fontWeight !== `var(--font-weight-${role})`) return `fontWeight is ${s.fontWeight ?? 'unset'}, expected var(--font-weight-${role})`;
+      if (s.lineHeight !== `var(--line-height-${role})`) return `lineHeight is ${s.lineHeight ?? 'unset'}, expected var(--line-height-${role})`;
+      if (s.letterSpacing !== `var(--letter-spacing-${role})`) return `letterSpacing is ${s.letterSpacing ?? 'unset'}, expected var(--letter-spacing-${role})`;
+      return undefined;
+    },
+  },
+  {
+    name: 'text-color',
+    weight: 2,
+    invisible: true,
+    candidates: textLayers,
+    apply: (doc, n) => {
+      const goal = colorGoalFor(n);
+      doc.updateNode(n.id, { styles: { color: goal.broken } }, ORIGIN);
+      return { ask: goal.ask };
+    },
+    prompts: ['{ask}'],
+    check: (ctx) => {
+      const node = ctx.doc?.getNode(ctx.target);
+      if (!node) return 'missing node';
+      const goal = colorGoalFor(node);
+      return node.styles.color === goal.token ? undefined : `color is ${node.styles.color ?? 'unset'}, expected ${goal.token}`;
+    },
+  },
+  {
+    name: 'text-style',
+    weight: 2,
+    invisible: true,
+    candidates: (doc) => textLayers(doc).filter((n) => (n.text?.trim().length ?? 0) >= 4),
+    apply: (doc, n) => {
+      const tweak = textTweakFor(n);
+      if (tweak === 'align-center') {
+        doc.updateNode(n.id, { styles: { textAlign: 'right' } }, ORIGIN);
+        return { ask: 'Center-align this text.' };
+      }
+      if (tweak === 'align-left') {
+        doc.updateNode(n.id, { styles: { textAlign: 'center' } }, ORIGIN);
+        return { ask: 'Left-align this text.' };
+      }
+      if (tweak === 'bold') {
+        doc.updateNode(n.id, { styles: { fontWeight: '400' } }, ORIGIN);
+        return { ask: 'Make this text bold.' };
+      }
+      if (tweak === 'line-height') {
+        doc.updateNode(n.id, { styles: { lineHeight: '0.9' } }, ORIGIN);
+        return { ask: 'The lines are too tight, open up the line height.' };
+      }
+      doc.updateNode(n.id, { styles: { letterSpacing: '-0.1em' } }, ORIGIN);
+      return { ask: 'The letters are squished together, fix the letter spacing.' };
+    },
+    prompts: ['{ask}'],
+    check: (ctx) => {
+      const node = ctx.doc?.getNode(ctx.target);
+      if (!node) return 'missing node';
+      const tweak = textTweakFor(node);
+      const computed = ctx.after.get(ctx.target)?.computed;
+      if (tweak === 'align-center') return node.styles.textAlign === 'center' ? undefined : `textAlign is ${node.styles.textAlign ?? 'unset'}`;
+      if (tweak === 'align-left') return node.styles.textAlign === 'left' ? undefined : `textAlign is ${node.styles.textAlign ?? 'unset'}`;
+      if (tweak === 'bold') {
+        const w = Number(computed?.fontWeight);
+        return Number.isFinite(w) && w >= 600 ? undefined : `fontWeight is ${computed?.fontWeight ?? node.styles.fontWeight ?? 'unset'}`;
+      }
+      if (tweak === 'line-height') {
+        const fs = pxNumber(computed?.fontSize);
+        const lh = pxNumber(computed?.lineHeight);
+        if (!fs || !lh) return `lineHeight not measured (${computed?.lineHeight ?? 'unset'})`;
+        return lh / fs >= 1.35 ? undefined : `lineHeight ratio is ${(lh / fs).toFixed(2)}, still tight`;
+      }
+      const ls = node.styles.letterSpacing;
+      if (!ls || ls === 'normal' || /^0(px|em|rem)?$/.test(ls) || ls.startsWith('var(--letter-spacing-')) return undefined;
+      const em = ls.endsWith('em') ? Number(ls.slice(0, -2)) : undefined;
+      return em !== undefined && em >= -0.04 ? undefined : `letterSpacing is still ${ls}`;
+    },
+  },
+  {
+    name: 'undo',
+    weight: 2,
+    invisible: true,
+    candidates: (doc) => layers(doc).filter((n) => shown(doc, n).length >= 1),
+    apply: () => {},
+    prompts: [
+      'Add 32px of padding inside this.',
+      'Give this 24px padding all around.',
+      'Set the padding on this to 32px.',
+    ],
+    check: (ctx) => (ctx.edits > 0 ? undefined : 'first turn made no edit to undo'),
+    followUp: {
+      prompts: [
+        'Actually, undo that.',
+        'Never mind, put it back the way it was.',
+        'Undo your last change.',
+        'Revert that change.',
+        'Take that back, it looked better before.',
+      ],
+      check: (ctx) => {
+        if (!ctx.calls?.includes('undo_agent_change')) return `did not call undo_agent_change (called: ${ctx.calls?.join(', ') || 'none'})`;
+        if (!ctx.doc || !ctx.beforeDoc) return 'missing document snapshot';
+        const now = new Map(ctx.doc.getNodes().map((n) => [n.id, JSON.stringify({ ...n, index: undefined })]));
+        if (now.size !== ctx.beforeDoc.size) return `node count is ${now.size}, was ${ctx.beforeDoc.size}`;
+        for (const [id, was] of ctx.beforeDoc) {
+          if (now.get(id) !== was) return `layer ${id} was not restored to its pre-edit state`;
+        }
+        return undefined;
+      },
+    },
+  },
+];
+
+export const ALL_BREAKAGES: Breakage[] = [...BREAKAGES, ...EXTRA_BREAKAGES];

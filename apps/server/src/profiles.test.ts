@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { profileFor, selectionParts, smallSelection, smallSystemPrompt, smallTool } from './profiles';
+import { SMALL_TOOLS, profileFor, selectionParts, smallSelection, smallSystemPrompt, smallTool, smallTools } from './profiles';
 
 describe('prompt profiles', () => {
   it('gives models built for Weft the small profile, unless asked otherwise', () => {
@@ -8,32 +8,62 @@ describe('prompt profiles', () => {
     expect(profileFor('qwen3.8:27b-mlx', 'small')).toBe('small');
     expect(profileFor('weft-fix:270m', 'full')).toBe('full');
     expect(profileFor('weft-fix:270m', 'huge')).toBe('small');
+    expect(SMALL_TOOLS).toContain('undo_agent_change');
+    const dummy = (name: string) => ({ type: 'function' as const, function: { name, description: 'Desc.', parameters: { type: 'object', properties: {} } } });
+    const all = ['update_nodes', 'undo_agent_change', 'list_tokens'].map(dummy);
+    expect(smallTools(all).map((t) => t.function.name)).toEqual(['update_nodes']);
+    expect(smallTools(all, { canUndo: true }).map((t) => t.function.name)).toEqual(['update_nodes', 'undo_agent_change']);
   });
 
-  it("keeps a selection's layout styles, everywhere in it, and drops the rest", () => {
+  it("keeps a selection's layout, text and background styles, everywhere in it, and drops the rest", () => {
     const row = {
       id: 'a',
       tag: 'li',
-      styles: { display: 'grid', gridTemplateColumns: '1fr 40px', gap: 'var(--space-2)', padding: '8px', color: 'var(--color-on-surface)', fontSize: '14px', borderRadius: '8px' },
-      breakpoints: { mobile: { gridTemplateColumns: '1fr', backgroundColor: 'red' }, tablet: { color: 'blue' } },
+      styles: {
+        display: 'grid',
+        gridTemplateColumns: '1fr 40px',
+        gap: 'var(--space-2)',
+        padding: '8px',
+        color: 'var(--color-on-surface)',
+        backgroundColor: 'var(--color-surface)',
+        fontSize: '14px',
+        lineHeight: '1.4',
+        letterSpacing: '-0.01em',
+        textAlign: 'left',
+        borderRadius: '8px',
+        boxShadow: '0 2px 4px black',
+      },
+      breakpoints: { mobile: { gridTemplateColumns: '1fr', backgroundColor: 'red', borderRadius: '4px' }, tablet: { color: 'blue', opacity: '0.5' } },
       states: { hover: { backgroundColor: 'var(--color-surface-container)' } },
       attributes: { 'aria-label': 'Row' },
-      children: [{ id: 'b', tag: 'span', text: 'Hi', styles: { fontWeight: '600' } }],
+      children: [{ id: 'b', tag: 'span', text: 'Hi', styles: { fontWeight: '600', textDecoration: 'underline' } }],
     };
     expect(smallSelection(row)).toEqual({
       id: 'a',
       tag: 'li',
-      styles: { display: 'grid', gridTemplateColumns: '1fr 40px', gap: 'var(--space-2)', padding: '8px' },
-      breakpoints: { mobile: { gridTemplateColumns: '1fr' } },
+      styles: {
+        display: 'grid',
+        gridTemplateColumns: '1fr 40px',
+        gap: 'var(--space-2)',
+        padding: '8px',
+        color: 'var(--color-on-surface)',
+        backgroundColor: 'var(--color-surface)',
+        fontSize: '14px',
+        lineHeight: '1.4',
+        letterSpacing: '-0.01em',
+        textAlign: 'left',
+      },
+      breakpoints: { mobile: { gridTemplateColumns: '1fr', backgroundColor: 'red' }, tablet: { color: 'blue' } },
       attributes: { 'aria-label': 'Row' },
-      children: [{ id: 'b', tag: 'span', text: 'Hi' }],
+      children: [{ id: 'b', tag: 'span', text: 'Hi', styles: { fontWeight: '600' } }],
     });
     expect(smallSystemPrompt([])).toContain('Nothing is selected');
+    expect(smallSystemPrompt([])).toContain('var(--font-size-<role>)');
     expect(smallSystemPrompt([{ id: 'a' }])).toContain('[{"id":"a"}]');
   });
 
   it("shows each selected layer's parent once, trimmed like the selection", () => {
-    const nav = { id: 'nav', tag: 'nav', name: 'Nav', styles: { display: 'flex', gap: '24px', color: 'red' }, childCount: 3 };
+    const nav = { id: 'nav', tag: 'nav', name: 'Nav', styles: { display: 'flex', gap: '24px', borderRadius: '8px' }, childCount: 3 };
     const link = (id: string) => ({ id, tag: 'a', text: id, parent: nav });
     expect(selectionParts([link('a'), link('b')])).toEqual({
       layers: [{ id: 'a', tag: 'a', text: 'a', parentId: 'nav' }, { id: 'b', tag: 'a', text: 'b', parentId: 'nav' }],
@@ -47,7 +77,7 @@ describe('prompt profiles', () => {
     expect(prompt).toContain('"parentId":"nav"');
     expect(prompt.match(/"id":"nav"/g)).toHaveLength(1);
     expect(prompt).toContain('"styles":{"display":"flex","gap":"24px"}');
-    expect(prompt).not.toContain('color');
+    expect(prompt).not.toContain('borderRadius');
   });
 
   it("cuts a tool's descriptions to a sentence and drops what tells a model nothing", () => {

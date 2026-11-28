@@ -3,6 +3,7 @@
 //   cd apps/server && npx tsx ../../evals/traces/export.mts [--dir <traces>] [--out <folder>] [--model <name>]…
 //                                                           [--reasoning] [--with-refused] [--valid 0.1] [--profile small]
 //                                                           [--max-tokens 6000] [--last-only] [--max-reads 1]
+//                                                           [--max-reads-per-tool 1]
 //
 // Traces are written by a Weft server started with WEFT_TRACES=1 (apps/server/src/traces.ts): one
 // line per Assist turn, plus a line for each turn the user undid. A turn makes a training example
@@ -41,7 +42,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { TraceMessage, TraceRecord, TraceTurn } from '../../apps/server/src/traces';
-import { SMALL_TOOLS, smallSelection, smallSystemPrompt, smallTool } from '../../apps/server/src/profiles';
+import { SMALL_TOOLS, smallSelection, smallSystemPrompt, smallTools } from '../../apps/server/src/profiles';
 
 const REPO = join(fileURLToPath(new URL('.', import.meta.url)), '..', '..');
 const args = process.argv.slice(2);
@@ -54,6 +55,7 @@ const validShare = Number(values('valid')[0] ?? 0.1);
 const profile = values('profile')[0];
 const maxTokens = values('max-tokens')[0] ? Number(values('max-tokens')[0]) : undefined;
 const maxReads = values('max-reads')[0] ? Number(values('max-reads')[0]) : undefined;
+const maxReadsPerTool = values('max-reads-per-tool')[0] ? Number(values('max-reads-per-tool')[0]) : undefined;
 const READS = new Set(['get_canvas', 'get_layout']);
 /** A little under what Qwen 3.5's tokenizer averaged on exported examples (3.45), so a cap errs short. */
 const CHARS_PER_TOKEN = 3.3;
@@ -79,15 +81,31 @@ const records = readdirSync(dir)
 const undone = new Set(records.flatMap((r) => (r.type === 'undo' ? [r.turn] : [])));
 const turns = records.filter((r): r is TraceTurn => r.type === 'turn');
 
+/** Index of the last user message in `messages`, so multi-turn traces only count/export the current turn's steps. */
+const lastUserIndex = (messages: TraceMessage[]) => {
+  for (let i = messages.length - 1; i >= 0; i--) if (messages[i]!.role === 'user') return i;
+  return -1;
+};
+
 /** Why a turn isn't an example, or undefined when it is one. */
 function skip(t: TraceTurn): string | undefined {
   if (models.length > 0 && !models.some((m) => t.model.includes(m))) return 'another model';
   if (t.outcome !== 'answered') return t.outcome === 'stopped' ? 'stopped by the user' : 'ended in an error';
   if (undone.has(t.id)) return 'undone by the user';
   if (t.refused > 0 && !flag('with-refused')) return 'had a refused tool call';
+  const turnMessages = t.messages.slice(lastUserIndex(t.messages) + 1);
   if (maxReads !== undefined) {
-    const reads = t.messages.flatMap((m) => m.tool_calls ?? []).filter((c) => READS.has(c.function.name)).length;
+    const reads = turnMessages.flatMap((m) => m.tool_calls ?? []).filter((c) => READS.has(c.function.name)).length;
     if (reads > maxReads) return `read the document more than ${maxReads} time(s)`;
+  }
+  if (maxReadsPerTool !== undefined) {
+    const counts = new Map<string, number>();
+    for (const c of turnMessages.flatMap((m) => m.tool_calls ?? [])) {
+      if (!READS.has(c.function.name)) continue;
+      const n = (counts.get(c.function.name) ?? 0) + 1;
+      counts.set(c.function.name, n);
+      if (n > maxReadsPerTool) return `called ${c.function.name} more than ${maxReadsPerTool} time(s)`;
+    }
   }
   if (profile === 'small') {
     const outside = t.messages.flatMap((m) => m.tool_calls ?? []).find((c) => !SMALL_TOOLS.includes(c.function.name));
@@ -113,11 +131,18 @@ function selectedOf(t: TraceTurn): Record<string, unknown>[] | undefined {
   }
 }
 
+/** Whether the session had a prior edit before this turn (so Assist would offer `undo_agent_change`). */
+function hadPriorEdit(t: TraceTurn): boolean {
+  const before = t.messages.slice(0, lastUserIndex(t.messages));
+  return before.some((m) => (m.tool_calls ?? []).some((c) => !/^(get|list|search|read)_/.test(c.function.name)));
+}
+
 /** The turn's messages and tools as the chosen profile sends them. */
 function promptOf(t: TraceTurn): { messages: TraceMessage[]; tools: unknown[] } {
   if (profile !== 'small') return { messages: t.messages, tools: t.tools };
   const system = smallSystemPrompt(selectedOf(t)!.map(smallSelection));
-  const tools = (t.tools as Tool[]).filter((tool) => SMALL_TOOLS.includes(tool.function.name)).map(smallTool);
+  const usedUndo = t.messages.slice(lastUserIndex(t.messages) + 1).some((m) => (m.tool_calls ?? []).some((c) => c.function.name === 'undo_agent_change'));
+  const tools = smallTools(t.tools as Tool[], { canUndo: hadPriorEdit(t) || usedUndo });
   return { messages: [{ role: 'system', content: system }, ...t.messages.slice(1)], tools };
 }
 
@@ -161,8 +186,10 @@ for (const t of turns) {
   const side = createHash('sha256').update(t.id).digest()[0]! / 256 < validShare ? 'valid' : 'train';
   const { messages, tools } = promptOf(t);
   // --mask-prompt trains only an example's last message. Ending one example at each assistant
-  // message teaches every step (the tool calls); one per turn would teach only the closing sentence.
-  const ends = lastOnly ? [messages.length] : messages.flatMap((m, i) => (m.role === 'assistant' ? [i + 1] : []));
+  // message in this turn teaches every step (the tool calls) without duplicating earlier turns
+  // carried in session history; one per turn would teach only the closing sentence.
+  const startAfter = lastUserIndex(messages);
+  const ends = lastOnly ? [messages.length] : messages.flatMap((m, i) => (i > startAfter && m.role === 'assistant' ? [i + 1] : []));
   let made = 0;
   for (const end of ends) {
     const line = JSON.stringify({ messages: messages.slice(0, end).map(toChat), tools });

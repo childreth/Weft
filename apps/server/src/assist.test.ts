@@ -431,6 +431,26 @@ describe('assist', () => {
     expect(canvas.content).toContain('showing the first 8000');
   });
 
+  it('allows re-reading the same call after a successful edit', async () => {
+    const doc = server.rooms.get('assist').doc;
+    const box = doc.createNode({ type: 'frame', name: 'Box', frame: { x: 0, y: 0, width: 200, height: 100 } });
+    const read = { function: { name: 'get_canvas', arguments: { rootId: box } } };
+    const edit = { function: { name: 'update_nodes', arguments: { updates: [{ id: box, styles: { padding: '16px' } }] } } };
+    replies = [
+      { role: 'assistant', content: '', tool_calls: [read] },
+      { role: 'assistant', content: '', tool_calls: [edit] },
+      { role: 'assistant', content: '', tool_calls: [read] },
+      { role: 'assistant', content: 'Updated and verified.' },
+    ];
+    const events = await chat({ prompt: 'pad and verify', session: 'reread-after-edit' });
+    const results = events.filter((e) => e.type === 'tool_result') as Array<{ name: string; ok: boolean }>;
+    expect(results).toEqual([
+      { type: 'tool_result', name: 'get_canvas', ok: true, text: expect.any(String) },
+      { type: 'tool_result', name: 'update_nodes', ok: true, text: expect.any(String) },
+      { type: 'tool_result', name: 'get_canvas', ok: true, text: expect.any(String) },
+    ]);
+  });
+
   it('lets a model loaded with a large context read more of a tool result', async () => {
     // The board from the test above: its read is far longer than 8,000 characters.
     const read = { function: { name: 'get_canvas', arguments: { maxDepth: 11 } } };
@@ -603,10 +623,10 @@ describe('assist with the small profile', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it('sends a model built for Weft the short prompt, the quick-fix tools and layout styles, and records the full selection', async () => {
+  it('sends a model built for Weft the short prompt, the quick-fix tools and layout/text styles, and records the full selection', async () => {
     const doc = traced.rooms.get('profile').doc;
     const page = doc.createNode({ type: 'frame', name: 'Page', frame: { x: 0, y: 0, width: 390, height: 600 } });
-    const row = doc.createNode({ type: 'frame', tag: 'li', parentId: page, name: 'Row', styles: { display: 'grid', gap: '8px', color: 'var(--color-primary)' } });
+    const row = doc.createNode({ type: 'frame', tag: 'li', parentId: page, name: 'Row', styles: { display: 'grid', gap: '8px', color: 'var(--color-primary)', borderRadius: '8px' } });
     const ask = (model: string, profile?: string) =>
       fetch(`${traced.httpUrl}/assist/chat`, {
         method: 'POST',
@@ -616,19 +636,38 @@ describe('assist with the small profile', () => {
 
     await ask('weft-fix:270m');
     const sent = requests.at(-1)!;
+    // No prior edits in this session yet: undo_agent_change is gated off.
     expect(sent.tools.map((t) => t.function.name).sort()).toEqual(['create_nodes', 'delete_nodes', 'get_canvas', 'get_layout', 'update_nodes']);
     expect(sent.messages[0]!.content).toMatch(/^You make small fixes/);
     expect(sent.messages[0]!.content).toContain('"gap":"8px"');
-    expect(sent.messages[0]!.content).not.toContain('color-primary');
+    expect(sent.messages[0]!.content).toContain('"color":"var(--color-primary)"');
+    expect(sent.messages[0]!.content).not.toContain('borderRadius');
     expect(JSON.stringify(sent.tools)).not.toContain('$schema');
     // The tools a tuned model was trained on: create_nodes' flat list came later.
     const create = JSON.stringify(sent.tools.find((t) => t.function.name === 'create_nodes'));
     expect(create).toContain('"children"');
     expect(create).not.toMatch(/"(key|parent)":/);
 
+    // After an edit in the session, undo_agent_change is offered on the next turn.
+    replies = [
+      { role: 'assistant', content: '', tool_calls: [{ function: { name: 'update_nodes', arguments: { updates: [{ id: row, styles: { display: 'flex' } }] } } }] },
+      { role: 'assistant', content: 'Made it flex.' },
+      { role: 'assistant', content: 'Done.' },
+    ];
+    await ask('weft-fix:270m');
+    await ask('weft-fix:270m');
+    expect(requests.at(-1)!.tools.map((t) => t.function.name).sort()).toEqual([
+      'create_nodes',
+      'delete_nodes',
+      'get_canvas',
+      'get_layout',
+      'undo_agent_change',
+      'update_nodes',
+    ]);
+
     await traced.traces!.flushed();
     const [turn] = readdirSync(dir).flatMap((f) => readFileSync(join(dir, f), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as TraceTurn));
-    expect(turn).toMatchObject({ profile: 'small', selected: [{ id: row, styles: { color: 'var(--color-primary)' } }] });
+    expect(turn).toMatchObject({ profile: 'small', selected: [{ id: row, styles: { color: 'var(--color-primary)', borderRadius: '8px' } }] });
 
     // Any model can be sent the small prompt, and a tuned one the full prompt.
     await ask('big:27b', 'small');

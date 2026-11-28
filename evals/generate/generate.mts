@@ -17,21 +17,23 @@
 //   --docs a,b         documents in --data to copy (default: every one)
 //   --data <folder>    where they are (default: the repo's .weft-data)
 //   --out <folder>     traces and the run log (default: .weft-data/traces/generated)
-//   --only a,b         breakages to use (default: all, by weight)
+//   --only a,b         breakages to use (default: the 7 layout breakages; pass --all for round-2 breakages too)
+//   --all              include round-2 breakages (hairline-grid, text-role, text-color, text-style, undo)
 //   --profile <name>   full (default: the teacher gets every instruction; the export rebuilds the small prompt) or small
 //   --think on|off     default: the model's own
 //   --seed <n>         same seed, same runs (default: the time)
 //
 // Nothing here touches the documents in --data or a running dev server: the
 // copies live in a temp folder served by a second Weft server.
-import { cpSync, existsSync, mkdirSync, mkdtempSync, appendFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, appendFileSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { REPO, connect, startGridServer } from '../replay/shared.mts';
-import { BREAKAGES, type Breakage, type Layout, type Measured } from './breakages.mts';
+import { ALL_BREAKAGES, BREAKAGES, type Breakage, type Layout, type Measured } from './breakages.mts';
 import type { GridDocument, SceneNode } from '../../packages/core/src/index';
 
 const args = process.argv.slice(2);
+const flag = (name: string) => args.includes(`--${name}`);
 const value = (name: string) => {
   const i = args.indexOf(`--${name}`);
   return i >= 0 ? args[i + 1] : undefined;
@@ -49,9 +51,9 @@ const think = value('think');
 const seed = Number(value('seed') ?? Date.now() % 1e9);
 const docs = value('docs')?.split(',') ?? readdirSync(source).filter((f) => f.endsWith('.ydoc')).map((f) => f.slice(0, -'.ydoc'.length));
 const only = value('only')?.split(',');
-const breakages = only ? BREAKAGES.filter((b) => only.includes(b.name)) : BREAKAGES;
+const breakages = only ? ALL_BREAKAGES.filter((b) => only.includes(b.name)) : flag('all') ? ALL_BREAKAGES : BREAKAGES;
 if (only && breakages.length !== only.length) {
-  console.error(`Unknown breakage in --only. There are: ${BREAKAGES.map((b) => b.name).join(', ')}`);
+  console.error(`Unknown breakage in --only. There are: ${ALL_BREAKAGES.map((b) => b.name).join(', ')}`);
   process.exit(1);
 }
 
@@ -125,6 +127,26 @@ async function turn(doc: string, session: string, prompt: string, selection: str
   return (await res.text()).trim().split('\n').map((l) => JSON.parse(l) as Event);
 }
 
+/** Marks the latest trace written for `docName` as undone when a failed turn made 0 edits (so `/assist/undo` wouldn't record one). */
+async function markLatestTraceUndone(docName: string) {
+  await server.traces?.flushed();
+  const files = readdirSync(out).filter((f) => f.endsWith('.jsonl')).sort();
+  const latestFile = files.at(-1);
+  if (!latestFile) return;
+  const path = join(out, latestFile);
+  const lines = readFileSync(path, 'utf8').trim().split('\n').filter(Boolean);
+  for (let idx = lines.length - 1; idx >= 0; idx--) {
+    const rec = JSON.parse(lines[idx]!) as { type?: string; id?: string; doc?: string };
+    if (rec.type === 'turn' && rec.doc === docName && rec.id) {
+      appendFileSync(path, `${JSON.stringify({ type: 'undo', turn: rec.id, at: new Date().toISOString(), undone: 0 })}\n`);
+      return;
+    }
+  }
+}
+
+const snapshotDoc = (doc: GridDocument) =>
+  new Map(doc.getNodes().map((n) => [n.id, JSON.stringify({ ...n, index: undefined })]));
+
 const tally = new Map<string, { kept: number; ran: number }>();
 /** Why attempts didn't become runs, to see when a breakage rarely applies. */
 const skips = new Map<string, number>();
@@ -147,7 +169,10 @@ for (let i = 0, attempts = 0; i < runs && attempts < runs * 20; attempts++) {
   const node = pick(candidates);
   const parent = node.parentId ?? undefined;
   const children = room.doc.getChildren(node.id).filter((c) => !c.hidden).map((c) => c.id);
-  const ids = [node.id, ...(parent ? [parent] : []), ...children];
+  const grandchildren = breakage.includeGrandchildren
+    ? children.flatMap((cid) => room.doc.getChildren(cid).filter((c) => !c.hidden).map((c) => c.id))
+    : [];
+  const ids = [node.id, ...(parent ? [parent] : []), ...children, ...grandchildren];
 
   let before: Layout, broken: Layout;
   let words: Record<string, string> | void;
@@ -179,6 +204,7 @@ for (let i = 0, attempts = 0; i < runs && attempts < runs * 20; attempts++) {
   const selection = breakage.childrenSelectable && children.length >= 2 && random() < 0.3 ? children : [node.id];
   const allowed = new Set([...subtree(room.doc, node.id), ...(parent ? [parent] : [])]);
   const untouched = outside(room.doc, allowed);
+  const beforeDoc = breakage.followUp ? snapshotDoc(room.doc) : undefined;
   const nodeIds = new Set(room.doc.getNodes().map((n) => n.id));
   const session = `generate-${name}`;
   const started = Date.now();
@@ -189,13 +215,14 @@ for (let i = 0, attempts = 0; i < runs && attempts < runs * 20; attempts++) {
   const error = events.find((e) => e.type === 'error')?.message;
   const edits = events.findLast((e) => e.type === 'done')?.edits ?? 0;
   const refused = events.filter((e) => e.type === 'tool_result' && !e.ok).length;
+  let calls = events.filter((e) => e.type === 'tool').map((e) => e.name ?? '');
   let failed: string | undefined = error ? `turn ended: ${error}` : refused ? `${refused} refused call(s)` : undefined;
   if (!failed) {
     const after = await measure(name, ids).catch((err: Error) => err);
     if (after instanceof Error) failed = after.message;
     else {
       try {
-        failed = breakage.check({ target: node.id, parent, children, before, broken, after, edits });
+        failed = breakage.check({ target: node.id, parent, children, before, broken, after, edits, doc: room.doc, calls, beforeDoc });
       } catch (err) {
         failed = `check failed: ${(err as Error).message}`;
       }
@@ -208,14 +235,39 @@ for (let i = 0, attempts = 0; i < runs && attempts < runs * 20; attempts++) {
     if (deleted.length) failed = `deleted ${deleted.length} layer(s)`;
     else if (strayed.length) failed = `changed ${strayed.length} layer(s) outside the area`;
   }
-  if (failed && edits > 0) {
-    await fetch(`${server.httpUrl}/assist/undo`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session }) });
+  if (failed) {
+    if (edits > 0) await fetch(`${server.httpUrl}/assist/undo`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session }) });
+    else if (!error && !refused) await markLatestTraceUndone(name);
+  } else if (breakage.followUp) {
+    // Second turn in the same session (e.g. "undo that" after Turn 1 edited).
+    const followPrompt = pick(breakage.followUp.prompts);
+    const fEvents = await turn(name, session, followPrompt, selection).catch((err: Error): Event[] => [{ type: 'error', message: `request failed: ${err.message}` }]);
+    const fError = fEvents.find((e) => e.type === 'error')?.message;
+    const fEdits = fEvents.findLast((e) => e.type === 'done')?.edits ?? 0;
+    const fRefused = fEvents.filter((e) => e.type === 'tool_result' && !e.ok).length;
+    const fCalls = fEvents.filter((e) => e.type === 'tool').map((e) => e.name ?? '');
+    calls = [...calls, '|', ...fCalls];
+    failed = fError ? `follow-up ended: ${fError}` : fRefused ? `follow-up had ${fRefused} refused call(s)` : undefined;
+    if (!failed) {
+      const after = await measure(name, ids).catch((err: Error) => err);
+      if (after instanceof Error) failed = after.message;
+      else {
+        try {
+          failed = breakage.followUp.check({ target: node.id, parent, children, before, broken, after, edits: fEdits, doc: room.doc, calls: fCalls, beforeDoc });
+        } catch (err) {
+          failed = `follow-up check failed: ${(err as Error).message}`;
+        }
+      }
+    }
+    if (failed) {
+      if (fEdits > 0) await fetch(`${server.httpUrl}/assist/undo`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session }) });
+      else if (!fError && !fRefused) await markLatestTraceUndone(name);
+    }
   }
   // An error or refusal already keeps the turn out of the export; an undo does the rest.
 
   const t = tally.get(breakage.name) ?? { kept: 0, ran: 0 };
   tally.set(breakage.name, { kept: t.kept + (failed ? 0 : 1), ran: t.ran + 1 });
-  const calls = events.filter((e) => e.type === 'tool').map((e) => e.name);
   const record = { run: name, from, breakage: breakage.name, target: node.id, targetName: node.name, prompt, selection, model, profile, seed, ms: Date.now() - started, calls, edits, kept: !failed, why: failed };
   appendFileSync(log, `${JSON.stringify(record)}\n`);
   console.log(`${i}/${runs} ${failed ? 'drop' : 'keep'} ${breakage.name} "${node.name}" in ${from}: ${calls.join(', ') || 'no calls'}${failed ? ` (${failed})` : ''} ${Math.round((Date.now() - started) / 1000)}s`);
