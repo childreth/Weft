@@ -175,6 +175,7 @@ Every single fix showed up in the numbers: switching back to `--max-reads 1` and
 ## What's next
 
 - Sharpen `hairline-grid` (currently 2/4 on seed 778: one run still widened `gap` to 8px) with more hairline-grid examples or a short cue in `smallSystemPrompt`.
+- Teach multi-turn selection switches: in live testing, switching selection mid-chat pulled the 4B model back to Turn 1's node id in history (worked around immediately in `assist.ts` by starting a fresh history when the `small` profile moves to a different selection, while keeping history for follow-ups and undo on the same layer).
 - Find which Studio difference gained the five (every layer, or the prompt in the loss), one at a time.
 - Try other students on the same data. The dataset is plain chat messages plus tool schemas, so any model mlx-lm can train and Ollama can serve is a candidate. Gemma 4 E4B is first.
 - Teach recovery: examples where a call is refused and the model does the right thing next.

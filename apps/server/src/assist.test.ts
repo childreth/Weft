@@ -664,6 +664,17 @@ describe('assist with the small profile', () => {
       'undo_agent_change',
       'update_nodes',
     ]);
+    // Switching to a different layer clears stale history (and re-gates undo) so a small model edits the new selection.
+    const other = doc.createNode({ type: 'frame', tag: 'section', parentId: page, name: 'Spells', styles: { display: 'grid', gap: '8px' } });
+    await fetch(`${traced.httpUrl}/assist/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ doc: 'profile', session: 'profile-session-1', model: 'weft-fix:270m', prompt: 'make 3 columns', selection: [other] }),
+    }).then((r) => r.text());
+    const switched = requests.at(-1)!;
+    expect(switched.messages.map((m) => m.role)).toEqual(['system', 'user']);
+    expect(switched.messages[0]!.content).toContain(`"id":"${other}"`);
+    expect(switched.tools.map((t) => t.function.name)).not.toContain('undo_agent_change');
 
     await traced.traces!.flushed();
     const [turn] = readdirSync(dir).flatMap((f) => readFileSync(join(dir, f), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as TraceTurn));
