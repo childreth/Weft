@@ -41,7 +41,9 @@ export function zoomToFit(ids?: readonly string[]) {
   const maxY = Math.max(...frames.map((f) => f.y + f.height));
   const { w, h } = canvasSize();
   const pad = 64;
-  const zoom = Math.min(MAX_ZOOM, (w - pad * 2) / (maxX - minX), (h - pad * 2) / (maxY - minY), 1);
+  // Wider at the sides, so fitted artboards and their labels clear the floating tool rail.
+  const padX = 96;
+  const zoom = Math.min(MAX_ZOOM, (w - padX * 2) / (maxX - minX), (h - pad * 2) / (maxY - minY), 1);
   useEditor.getState().setCamera({
     zoom,
     x: (w - (maxX - minX) * zoom) / 2 - minX * zoom,

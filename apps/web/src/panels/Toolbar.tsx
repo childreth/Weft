@@ -1,15 +1,9 @@
 import { useSyncExternalStore } from 'react';
 import { history } from '../editor/editor';
 import { openDocument, pickImages, saveDocument } from '../editor/files';
-import { useEditor, type Tool } from '../editor/store';
+import { useEditor } from '../editor/store';
 import { zoomTo, zoomToFit } from '../editor/viewport';
 import { RemoteAccess } from './RemoteAccess';
-
-const TOOLS: Array<{ tool: Tool; label: string; key: string }> = [
-  { tool: 'select', label: 'Select', key: 'V' },
-  { tool: 'frame', label: 'Frame', key: 'F' },
-  { tool: 'text', label: 'Text', key: 'T' },
-];
 
 const STATUS_LABEL = {
   local: 'Local only',
@@ -19,7 +13,6 @@ const STATUS_LABEL = {
 } as const;
 
 export function Toolbar() {
-  const tool = useEditor((s) => s.tool);
   const zoom = useEditor((s) => s.camera.zoom);
   const notice = useEditor((s) => s.notice);
   const connection = useEditor((s) => s.connection);
@@ -34,18 +27,7 @@ export function Toolbar() {
   return (
     <header className="gf-toolbar">
       <span className="gf-brand">Weft</span>
-      <div className="gf-tool-group" role="toolbar" aria-label="Tools">
-        {TOOLS.map((t) => (
-          <button
-            key={t.tool}
-            className={`gf-tool${tool === t.tool ? ' is-active' : ''}`}
-            aria-pressed={tool === t.tool}
-            title={`${t.label} (${t.key})`}
-            onClick={() => useEditor.getState().setTool(t.tool)}
-          >
-            {t.label}
-          </button>
-        ))}
+      <div className="gf-tool-group" role="group" aria-label="Insert">
         <button className="gf-tool" onClick={pickImages} title="Add images (or drop or paste them onto the canvas)">
           Image…
         </button>

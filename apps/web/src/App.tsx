@@ -8,6 +8,7 @@ import { Inspector } from './panels/Inspector';
 import { LayersPanel } from './panels/LayersPanel';
 import { LayersResizer } from './panels/LayersResizer';
 import { Toolbar } from './panels/Toolbar';
+import { ToolRail } from './panels/ToolRail';
 
 export function App() {
   useEffect(installShortcuts, []);
@@ -19,6 +20,7 @@ export function App() {
       <LayersPanel />
       <LayersResizer />
       <Canvas />
+      <ToolRail />
       <AssistBar />
       <Inspector />
     </div>

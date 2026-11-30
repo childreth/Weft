@@ -63,6 +63,38 @@ body {
   white-space: nowrap;
 }
 
+/* Tool rail: floats over the canvas's top-left corner */
+.gf-tool-rail {
+  grid-area: canvas;
+  align-self: start;
+  justify-self: start;
+  z-index: 2;
+  margin: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  background: var(--ui-panel);
+  border: 1px solid var(--ui-border);
+  border-radius: 999px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
+}
+.gf-rail-tool {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  color: var(--ui-text);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  cursor: pointer;
+}
+.gf-rail-tool:hover { background: var(--ui-panel-2); }
+.gf-rail-tool.is-active { background: var(--ui-panel-2); border-color: var(--ui-border); }
+.gf-rail-tool:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 1px; }
+
 /* Panels */
 .gf-panel {
   background: var(--ui-panel);
