@@ -79,6 +79,8 @@ test('double-click edits existing text', async ({ page }) => {
 
 test('drag artboard label to move it; resize with a handle', async ({ page }) => {
   const box = await open(page);
+  // Clear of the floating tool rail in the canvas's top-left corner.
+  await page.evaluate(() => window.weft.editor.getState().setCamera({ x: 120, y: 40, zoom: 0.5 }));
   const label = page.locator('.gf-artboard-label').first();
   const lb = (await label.boundingBox())!;
   await page.mouse.move(lb.x + 10, lb.y + lb.height / 2);

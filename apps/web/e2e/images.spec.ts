@@ -123,10 +123,10 @@ test('images: paste into the selection, drop on the canvas, alt text, export and
   await expect(page.getByRole('status').filter({ hasText: "doesn't match its content" })).toBeVisible();
   expect(await images(page)).toHaveLength(2);
 
-  // The toolbar's Image… adds one where a paste would go.
+  // The tool rail's Image adds one where a paste would go.
   await page.evaluate((id) => window.weft.editor.getState().select([id]), visual);
   const picking = page.waitForEvent('filechooser');
-  await page.getByRole('button', { name: 'Image…' }).click();
+  await page.getByTestId('tool-rail').getByRole('button', { name: 'Image' }).click();
   await (await picking).setFiles({ name: 'Second.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') });
   await expect.poll(async () => (await images(page)).map((i) => i.name)).toContain('Second');
 });
