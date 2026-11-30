@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { Canvas } from './canvas/Canvas';
+import { ContextMenu } from './panels/ContextMenu';
 import { AssistBar } from './panels/AssistBar';
 import { installClipboard } from './editor/clipboard';
 import { installFontLoader } from './editor/fonts';
@@ -23,6 +24,7 @@ export function App() {
       <ToolRail />
       <AssistBar />
       <Inspector />
+      <ContextMenu />
     </div>
   );
 }

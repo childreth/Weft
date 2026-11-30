@@ -569,6 +569,15 @@ describe('clipboard', () => {
     expect(() => doc.insertTrees(doc.copyNodes([el]), { parentId: null })).toThrow(/paste into/);
   });
 
+  it('pastes artboards at a point, keeping their places relative to the first', () => {
+    const doc = new GridDocument();
+    const a = artboard(doc);
+    const b = doc.createNode({ type: 'frame', frame: { x: 300, y: 50, width: 100, height: 80 } });
+    const [ca, cb] = doc.insertTrees(doc.copyNodes([a, b]), { parentId: null, at: { x: 40.4, y: 900 } });
+    expect(doc.getNode(ca!)?.frame).toMatchObject({ x: 40, y: 900 });
+    expect(doc.getNode(cb!)?.frame).toMatchObject({ x: 340, y: 950, width: 100, height: 80 });
+  });
+
   it('validates pasted content like any create, atomically', () => {
     const doc = new GridDocument();
     const root = artboard(doc);

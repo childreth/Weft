@@ -485,6 +485,19 @@ export function Canvas() {
       endReorder(g);
     };
 
+    // Right-click: the layer under the pointer joins the selection (or replaces it), then the menu opens.
+    const onContextMenu = (e: MouseEvent) => {
+      // Inside an artboard in interact mode the page keeps the browser's own menu.
+      if (interactingArtboard(e)) return;
+      e.preventDefault();
+      const state = useEditor.getState();
+      commitActiveText?.();
+      const hit = hitTest(e);
+      if (!hit.id) state.select([]);
+      else if (!state.selection.includes(hit.id)) state.select([hit.id]);
+      state.setContextMenu({ x: e.clientX, y: e.clientY, point: toCanvas(e.clientX, e.clientY), onLayer: !!hit.id });
+    };
+
     const onPointerLeave = () => {
       if (!gesture) useEditor.getState().setHovered(null);
     };
@@ -525,6 +538,7 @@ export function Canvas() {
       ['pointercancel', onPointerUp, undefined],
       ['pointerleave', onPointerLeave, undefined],
       ['dblclick', onDoubleClick, undefined],
+      ['contextmenu', onContextMenu, undefined],
     ] as const;
     for (const [type, fn, opts] of listeners) el.addEventListener(type, fn as EventListener, opts);
     window.addEventListener('keydown', onKeyDown, true);

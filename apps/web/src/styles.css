@@ -94,6 +94,38 @@ body {
 .gf-rail-tool:hover { background: var(--ui-panel-2); }
 .gf-rail-tool.is-active { background: var(--ui-panel-2); border-color: var(--ui-border); }
 .gf-rail-tool:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 1px; }
+/* Context menu */
+.gf-context-menu {
+  position: fixed;
+  z-index: 50;
+  min-width: 200px;
+  padding: 4px;
+  background: var(--ui-panel);
+  border: 1px solid var(--ui-border);
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.45);
+  outline: none;
+}
+.gf-menu-item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 6px 10px;
+  color: var(--ui-text);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.gf-menu-item:hover:not(:disabled), .gf-menu-item:focus-visible { background: var(--ui-accent); color: white; outline: none; }
+.gf-menu-item:disabled { color: var(--ui-text-muted); cursor: default; }
+.gf-menu-item kbd { font: inherit; color: var(--ui-text-muted); }
+.gf-menu-item:hover:not(:disabled) kbd, .gf-menu-item:focus-visible kbd { color: inherit; }
+.gf-menu-divider { height: 1px; margin: 4px 6px; background: var(--ui-border); }
 
 /* Panels */
 .gf-panel {

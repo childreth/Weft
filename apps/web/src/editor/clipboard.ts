@@ -1,6 +1,6 @@
 import { GridError, VOID_TAGS, readClipboard, type ClipboardPayload, type SceneTree } from '@weft/core';
 import { imageFiles, insertImages } from './assets';
-import { doc, run, scene } from './editor';
+import { doc, history, run, scene } from './editor';
 import { isTyping, outermost } from './shortcuts';
 import { useEditor } from './store';
 import { viewCenter } from './viewport';
@@ -13,8 +13,34 @@ import { viewCenter } from './viewport';
 
 const MIME = 'application/x-weft+json';
 const MAX_PASTED_TEXT = 10_000;
-/** Fallback for browsers that drop custom clipboard types: the last copy, matched by its plain text. */
+/**
+ * The last copy, matched by its plain text: the fallback for browsers that drop
+ * custom clipboard types, and what the context menu pastes, since a page can
+ * read only plain text and images from the clipboard. Kept in localStorage so
+ * another Weft tab can paste it too.
+ */
+const LAST_COPY_KEY = 'weft:last-copy';
 let lastCopy: { text: string; json: string } | null = null;
+const rememberCopy = (copy: { text: string; json: string }) => {
+  lastCopy = copy;
+  try {
+    localStorage.setItem(LAST_COPY_KEY, JSON.stringify(copy));
+  } catch {
+    // Too big for storage: this tab still has it.
+  }
+};
+const storedCopy = (): { text: string; json: string } | null => {
+  if (lastCopy) return lastCopy;
+  try {
+    return JSON.parse(localStorage.getItem(LAST_COPY_KEY) ?? 'null') as { text: string; json: string } | null;
+  } catch {
+    return null;
+  }
+};
+const copyMatching = (text: string): string => {
+  const copy = storedCopy();
+  return copy?.text === text ? copy.json : '';
+};
 
 const plainText = (trees: SceneTree[]): string => {
   const parts: string[] = [];
@@ -38,7 +64,7 @@ function onCopy(e: ClipboardEvent, cut: boolean) {
   const text = plainText(payload.nodes);
   e.clipboardData.setData(MIME, json);
   e.clipboardData.setData('text/plain', text);
-  lastCopy = { text, json };
+  rememberCopy({ text, json });
   if (cut) {
     run(() => doc.deleteNodes(ids));
     select([]);
@@ -66,35 +92,124 @@ export function imageTarget(): Parameters<typeof insertImages>[1] {
 
 function onPaste(e: ClipboardEvent) {
   if (isTyping(e) || !e.clipboardData) return;
-  // An image (a screenshot, or one copied from a page) beats the text that may come with it.
   const images = imageFiles(e.clipboardData.files);
-  if (images.length) {
-    e.preventDefault();
-    void insertImages(images, imageTarget());
-    return;
-  }
   const text = e.clipboardData.getData('text/plain');
-  const json = e.clipboardData.getData(MIME) || (lastCopy && text === lastCopy.text ? lastCopy.json : '');
-  if (!json && !text.trim()) return;
+  const json = e.clipboardData.getData(MIME) || copyMatching(text);
+  if (!images.length && !json && !text.trim()) return;
   e.preventDefault();
-  const { select, setNotice } = useEditor.getState();
+  paste({ images, json, text }, (copied) => pasteTarget(copied));
+}
 
-  let trees: SceneTree[];
+interface ClipboardContent {
+  images: File[];
+  json: string;
+  text: string;
+}
+type Target = { parentId: string | null; beforeId: string | null; at?: { x: number; y: number } };
+
+/** The layers a paste would add, or null (with a notice) when the clipboard holds something unreadable. */
+function treesFrom({ json, text }: ClipboardContent): SceneTree[] | null {
   if (json) {
     try {
-      trees = readClipboard(json);
+      return readClipboard(json);
     } catch (err) {
-      if (err instanceof GridError) return setNotice(err.message);
+      if (err instanceof GridError) {
+        useEditor.getState().setNotice(err.message);
+        return null;
+      }
       throw err;
     }
-  } else {
-    // Plain text from elsewhere becomes a paragraph.
-    trees = [{ id: '', type: 'text', tag: 'p', name: 'Text', text: text.trim().slice(0, MAX_PASTED_TEXT), styles: {}, attributes: {}, children: [] }];
   }
-  if (trees.length === 0) return;
-  const target = pasteTarget(new Set(trees.map((t) => t.id)));
-  const pasted = run(() => doc.insertTrees(trees, target));
-  if (pasted?.length) select(pasted);
+  // Plain text from elsewhere becomes a paragraph.
+  return text.trim() ? [{ id: '', type: 'text', tag: 'p', name: 'Text', text: text.trim().slice(0, MAX_PASTED_TEXT), styles: {}, attributes: {}, children: [] }] : [];
+}
+
+/** Pastes `content` where `target` says (given the copied layers' ids) and selects what was added. */
+function paste(content: ClipboardContent, target: (copied: ReadonlySet<string>) => Target): string[] {
+  // An image (a screenshot, or one copied from a page) beats the text that may come with it.
+  if (content.images.length) {
+    const to = target(new Set());
+    void insertImages(content.images, to.parentId ? { parentId: to.parentId, beforeId: to.beforeId } : { at: to.at ?? viewCenter() });
+    return [];
+  }
+  const trees = treesFrom(content);
+  if (!trees?.length) return [];
+  const pasted = run(() => doc.insertTrees(trees, target(new Set(trees.map((t) => t.id))))) ?? [];
+  if (pasted.length) useEditor.getState().select(pasted);
+  return pasted;
+}
+
+/** What the clipboard holds, read without a paste event (the context menu). */
+async function readContent(): Promise<ClipboardContent> {
+  const content: ClipboardContent = { images: [], json: '', text: '' };
+  try {
+    for (const item of await navigator.clipboard.read()) {
+      for (const type of item.types) {
+        if (type === 'text/plain') content.text = await (await item.getType(type)).text();
+        else if (type.startsWith('image/')) {
+          const blob = await item.getType(type);
+          content.images.push(new File([blob], `Pasted.${type.slice(6)}`, { type }));
+        }
+      }
+    }
+  } catch {
+    // Reading was refused (or isn't supported): the last copy made here is still pasteable.
+    return { images: [], json: storedCopy()?.json ?? '', text: '' };
+  }
+  content.images = imageFiles(content.images);
+  content.json = copyMatching(content.text);
+  return content;
+}
+
+/** Copies the selected layers, as ⌘C does. */
+export function copySelection(): void {
+  // Fires the copy event (with clipboardData) from a menu click, like the Edit menu.
+  document.execCommand('copy');
+}
+
+/**
+ * The context menu's Paste here: into the layer that was right-clicked (or after
+ * it), or onto the canvas at `point`.
+ */
+export async function pasteHere(onLayer: boolean, point: { x: number; y: number }): Promise<void> {
+  const content = await readContent();
+  if (!content.images.length && !content.json && !content.text.trim()) return useEditor.getState().setNotice('The clipboard is empty');
+  paste(content, (copied) => (onLayer ? pasteTarget(copied) : { parentId: null, beforeId: null, at: point }));
+}
+
+/**
+ * Paste to replace: each selected layer gives way to a copy of what's on the
+ * clipboard, in its place (an artboard at its corner), as one undo step.
+ */
+export async function pasteToReplace(): Promise<void> {
+  const ids = outermost(useEditor.getState().selection).filter((id) => scene.nodes.has(id));
+  if (ids.length === 0) return;
+  const content = await readContent();
+  if (content.images.length) return useEditor.getState().setNotice('Paste to replace takes copied layers, not images');
+  const trees = treesFrom(content);
+  if (!trees?.length) return useEditor.getState().setNotice('The clipboard has no layers to paste');
+  history.beginGesture();
+  try {
+    const added: string[] = [];
+    for (const id of ids) {
+      const node = scene.nodes.get(id);
+      if (!node) continue;
+      const at = node.frame ? { x: node.frame.x, y: node.frame.y } : undefined;
+      const pasted = run(() => doc.insertTrees(trees, { parentId: node.parentId, beforeId: id, at }));
+      if (!pasted) break;
+      // A layer that can't go (a component in use) keeps its place, and its copies go too.
+      if (!run(() => (doc.deleteNodes([id]), true))) {
+        const error = useEditor.getState().notice;
+        doc.deleteNodes(pasted);
+        useEditor.getState().setNotice(error);
+        break;
+      }
+      added.push(...pasted);
+    }
+    if (added.length) useEditor.getState().select(added);
+  } finally {
+    history.endGesture();
+  }
 }
 
 export function installClipboard(): () => void {
