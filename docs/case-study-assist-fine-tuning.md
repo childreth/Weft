@@ -184,7 +184,7 @@ Every single fix showed up in the numbers: switching back to `--max-reads 1` and
 ## Where the code is
 
 - `evals/generate/`: the breakages, checks and generator
-- `evals/traces/export.mts`: traces to mlx-lm examples (`--profile small`, `--max-reads`, `--max-tokens`)
+- `evals/traces/export.mts`: traces to mlx-lm examples (`--profile small`, `--max-reads`, `--max-reads-per-tool`, `--max-tokens`)
 - `evals/traces/render-text.py`: an export as one `text` column per example, for Unsloth Studio
 - `evals/traces/unfuse-qwen35.py`: splits a Qwen 3.5 GGUF's stacked tensors for runtimes that predate them
 - `apps/server/src/profiles.ts`: the small prompt, its tools, and the selection with parents
