@@ -140,7 +140,7 @@ It's slower: 10.3 seconds per fix against 4.2. Not the runtime: both models writ
 
 ## Round 2: text, hairline grids, undo, and "too wide"
 
-To expand the `small` profile beyond pure layout without invalidating the 50/60 baseline, Round 2 lives on one branch (`training-round-2`):
+To expand the `small` profile beyond pure layout without invalidating the 50/60 baseline, Round 2 added four pieces without changing the frozen `seed 777` draws:
 
 - **Wider `small` profile:** `smallSelection` now keeps text styles (`fontSize`, `fontWeight`, `lineHeight`, `letterSpacing`, `color`, `textAlign`) plus `backgroundColor` (needed to recognize hairline grids and surface contrast); `smallSystemPrompt` adds one line naming Weft's text roles and tokens. Average exported example size grew modestly from 3.3k to 3.5k tokens.
 - **`undo_agent_change` in `SMALL_TOOLS`** and multi-turn `followUp` traces in `generate.mts` (Turn 1 edits, Turn 2 asks to revert). `export.mts` exports only steps after the last `user` message so Turn 2 traces don't duplicate Turn 1.
