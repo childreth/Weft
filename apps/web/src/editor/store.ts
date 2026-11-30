@@ -49,8 +49,17 @@ export interface AgentActivity {
 export const MIN_ZOOM = 0.05;
 export const MAX_ZOOM = 32;
 
+/** An open context menu: where it shows (client px), the canvas point clicked, and whether that was on a layer. */
+export interface ContextMenuState {
+  x: number;
+  y: number;
+  point: { x: number; y: number };
+  onLayer: boolean;
+}
+
 interface EditorState {
   tool: Tool;
+  contextMenu: ContextMenuState | null;
   camera: Camera;
   selection: string[];
   hoveredId: string | null;
@@ -67,6 +76,7 @@ interface EditorState {
   /** A layer shown in one of its states (the Inspector's Preview), as if hovered, focused or pressed. */
   statePreview: { id: string; state: StateId } | null;
   setTool(tool: Tool): void;
+  setContextMenu(menu: ContextMenuState | null): void;
   setCamera(camera: Camera): void;
   /** Zoom by `factor` keeping the screen point (px, py) fixed. */
   zoomAt(px: number, py: number, factor: number): void;
@@ -90,6 +100,7 @@ const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v
 /** Local, per-viewer UI state. Document state lives in the GridDocument. */
 export const useEditor = create<EditorState>()((set, get) => ({
   tool: 'select',
+  contextMenu: null,
   camera: { x: 80, y: 80, zoom: 0.6 },
   selection: [],
   hoveredId: null,
@@ -103,6 +114,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
   interacting: new Set(),
   statePreview: null,
   setTool: (tool) => set({ tool }),
+  setContextMenu: (contextMenu) => set({ contextMenu }),
   setCamera: (camera) => set({ camera }),
   zoomAt: (px, py, factor) => {
     const c = get().camera;

@@ -1584,7 +1584,16 @@ export class GridDocument {
    * the page to the right of their row; other nodes go into `target.parentId`
    * before `target.beforeId`.
    */
-  insertTrees(trees: readonly SceneTree[], target: { parentId: string | null; beforeId?: string | null }, origin: Origin = ORIGIN_LOCAL): string[] {
+  /**
+   * Copies `trees` into the document. Artboards (trees with a frame) go on the
+   * canvas beside the row they'd overlap, or, given `at`, there: the first one's
+   * corner at `at` and the others where they were relative to it.
+   */
+  insertTrees(
+    trees: readonly SceneTree[],
+    target: { parentId: string | null; beforeId?: string | null; at?: { x: number; y: number } },
+    origin: Origin = ORIGIN_LOCAL,
+  ): string[] {
     // Validate everything first: a transaction does not roll back, and a paste must not land halfway.
     throwIssues(treeIssues(trees));
     for (const tree of trees) {
@@ -1595,9 +1604,14 @@ export class GridDocument {
     const plan = this.copyPlan(trees, target.parentId);
     throwIssues(plan.issues);
     const copies: CopyContext = { coming: plan.coming, mains: new Map(), links: [] };
+    const first = trees.find((t) => t.frame)?.frame;
+    const place = (frame: ArtboardFrame): ArtboardFrame =>
+      target.at && first
+        ? normalizeFrame({ ...frame, x: Math.round(target.at.x + frame.x - first.x), y: Math.round(target.at.y + frame.y - first.y) })
+        : this.besideRow(normalizeFrame(frame));
     return this.transact(() => {
       const ids = trees.map((tree) => {
-        if (tree.frame) return this.copyTree(tree, null, null, { frame: this.besideRow(normalizeFrame(tree.frame)) }, origin, copies);
+        if (tree.frame) return this.copyTree(tree, null, null, { frame: place(tree.frame) }, origin, copies);
         if (target.parentId === null) throw new GridError('Select a layer or artboard to paste into');
         return this.copyTree(tree, target.parentId, target.beforeId ?? null, {}, origin, copies);
       });
