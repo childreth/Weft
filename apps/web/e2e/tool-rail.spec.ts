@@ -17,6 +17,8 @@ test('floating tool rail picks tools and follows shortcuts', async ({ page }) =>
   await frame.click();
   await expect(frame).toHaveAttribute('aria-pressed', 'true');
   await expect(move).toHaveAttribute('aria-pressed', 'false');
+  await expect(rail.getByRole('button', { name: 'Image' })).toBeVisible();
+  await expect(page.locator('.gf-toolbar').getByRole('button', { name: /Image/ })).toHaveCount(0);
   await page.screenshot({ path: 'test-results/m3-tool-rail.png' });
 
   // The click didn't take focus from the canvas: a drag draws a frame, then V goes back to Move.

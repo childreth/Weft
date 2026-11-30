@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { history } from '../editor/editor';
-import { openDocument, pickImages, saveDocument } from '../editor/files';
+import { openDocument, saveDocument } from '../editor/files';
 import { useEditor } from '../editor/store';
 import { zoomTo, zoomToFit } from '../editor/viewport';
 import { RemoteAccess } from './RemoteAccess';
@@ -27,11 +27,6 @@ export function Toolbar() {
   return (
     <header className="gf-toolbar">
       <span className="gf-brand">Weft</span>
-      <div className="gf-tool-group" role="group" aria-label="Insert">
-        <button className="gf-tool" onClick={pickImages} title="Add images (or drop or paste them onto the canvas)">
-          Image…
-        </button>
-      </div>
       <div className="gf-tool-group" role="group" aria-label="File">
         <button className="gf-tool" onClick={() => void saveDocument()} title="Download this document as a .weft file">
           Save

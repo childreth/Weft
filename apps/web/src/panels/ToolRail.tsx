@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { pickImages } from '../editor/files';
 import { useEditor, type Tool } from '../editor/store';
 
 const stroke = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' } as const;
@@ -36,6 +37,19 @@ export function ToolRail() {
           </svg>
         </button>
       ))}
+      <button
+        className="gf-rail-tool"
+        aria-label="Image"
+        title="Add images (or drop or paste them onto the canvas)"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={pickImages}
+      >
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+          <rect {...stroke} x="3.5" y="4.5" width="17" height="15" rx="2" />
+          <circle {...stroke} cx="9" cy="10" r="1.75" />
+          <path {...stroke} d="m4 18 5.5-5.5 4 4 2.5-2.5 4.5 4.5" />
+        </svg>
+      </button>
     </div>
   );
 }
