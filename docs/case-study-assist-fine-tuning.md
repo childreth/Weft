@@ -2,7 +2,7 @@
 
 Weft is a design canvas where the canvas is the browser's own DOM and CSS. Its Assist panel lets a local model, run through Ollama on the user's machine, make quick fixes like "space these out" or "this row is stacked, fix it". Large local models do this well and slowly. Small ones are fast enough to feel instant and mostly fail. This is the story of fine-tuning a 4-billion-parameter model to close part of that gap, on one laptop (an M-series Mac with 48 GB), with no human-labelled data.
 
-**Result so far:** on a frozen set of 60 layout breakages, the base Qwen3-4B fixes 28. Fine-tuned on the same data, Qwen3-4B fixes 45, and the newer Qwen 3.5 4B goes from 25 untrained to 50 (49 on a second run), against about 85% for the 27B teacher they learn from. The biggest single gain came from training on *fewer*, cleaner examples; a second runtime and then a newer student each added about five more.
+**Result so far:** on a frozen set of 60 layout breakages, the base Qwen3-4B fixes 28. Fine-tuned on the same data, Qwen3-4B fixes 45, and the newer Qwen 3.5 4B goes from 25 untrained to 50 (49 on a rerun) in Round 1 and **53 (56 on a rerun)** in Round 2—surpassing the ~85% of the 27B teacher they learn from—while also scoring **27 / 30** on text styling, hairline grids and undo, at a median 3.8 s per fix. The biggest single gain came from training on *fewer*, cleaner examples; a second runtime, a newer student, and a wider Round 2 dataset each added another jump.
 
 ## The approach
 
@@ -43,7 +43,8 @@ All on the same frozen 60 breakages (seed 777, small prompt):
 | Qwen3-4B, tuned (mlx-lm) | 629 efficient examples | 40 / 60 |
 | Qwen3-4B, tuned (Unsloth Studio) | the same 629 | 45 / 60 |
 | Qwen 3.5 4B, base | none | 25 / 60 |
-| **Qwen 3.5 4B, tuned (Unsloth Studio)** | **the same 629** | **50 / 60** (49 on a rerun) |
+| Qwen 3.5 4B, tuned (Unsloth Studio, R1) | the same 629 | 50 / 60 (49 on a rerun) |
+| **Qwen 3.5 4B, tuned (Unsloth Studio, R2b)** | **901 efficient examples (R2, gated undo)** | **53 / 60** (56 on a rerun) |
 | Gemma 4 E4B, base | none | 4 / 60 |
 | Teacher, 27B | none | about 85% |
 
@@ -75,6 +76,8 @@ Each of these produced a model that trained without errors and was quietly wrong
 6. **The test set moved.** The generator draws breakages from the live documents, and one was edited between runs: 21 of 60 breakages changed and two models looked comparable when they weren't. Fix: freeze a copy of the documents for scoring.
 7. **Memory.** In mlx-lm, Qwen 3.5 4B's hybrid linear-attention layers needed 31 GB at 1k tokens in training, so the work moved to Qwen3-4B (7 GB at 6k tokens). Unsloth Studio later trained Qwen 3.5 in under 8 GB (see below). The 28 GB teacher and training can't share the GPU either; they take turns.
 8. **An export the runtime couldn't open.** Studio's GGUF of the tuned Qwen 3.5 stored two pairs of weights stacked into one tensor each, a newer llama.cpp layout. Ollama 0.40.17 refused it ("tensor 'blk.0.ssm_beta.weight' not found"). Splitting the stacked tensors back (`evals/traces/unfuse-qwen35.py`) changed no weights and worked; Ollama 0.40.18, out the same day, reads the stacked file directly. Scores from both files agree within run-to-run noise.
+9. **A missing `:latest` tag quietly turned thinking on.** Passing `weft-fix-qwen35-r2` without `:latest` missed Ollama's `/api/tags` entry (`weft-fix-qwen35-r2:latest`), so Assist left `think` unset and Ollama's `qwen3.5` renderer defaulted thinking *on* for all 60 eval runs—even though the student was trained on empty `<think>` blocks. Fix: match implicit `:latest` tags in `assist.ts`.
+10. **Post-edit verification refused as a repeat.** Assist's repeat-call guard tracked exact tool calls across the whole turn without clearing after an edit, so `get_layout` → `update_nodes` → `get_layout` got the second `get_layout` refused and caused the generator to drop valid teacher fixes on "too wide". Fix: clear `seen` after a successful mutating tool call.
 
 ## Honest caveats
 
@@ -135,10 +138,45 @@ It trained in 7.75 GB in 1 hour 40 minutes (Studio added about 5 warmup steps on
 
 It's slower: 10.3 seconds per fix against 4.2. Not the runtime: both models write about 30 tokens a second, and the cache is reused between steps. The XML call format takes about twice the tokens of JSON for the same call (85 against 41 in one case), and every step is mostly a call. For a fix that should feel instant, that's the trade: five more fixed in 60, at more than twice the wait.
 
+## Round 2: text, hairline grids, undo, and "too wide"
+
+To expand the `small` profile beyond pure layout without invalidating the 50/60 baseline, Round 2 lives on one branch (`training-round-2`):
+
+- **Wider `small` profile:** `smallSelection` now keeps text styles (`fontSize`, `fontWeight`, `lineHeight`, `letterSpacing`, `color`, `textAlign`) plus `backgroundColor` (needed to recognize hairline grids and surface contrast); `smallSystemPrompt` adds one line naming Weft's text roles and tokens. Average exported example size grew modestly from 3.3k to 3.5k tokens.
+- **`undo_agent_change` in `SMALL_TOOLS`** and multi-turn `followUp` traces in `generate.mts` (Turn 1 edits, Turn 2 asks to revert). `export.mts` exports only steps after the last `user` message so Turn 2 traces don't duplicate Turn 1.
+- **New breakages kept separate (`EXTRA_BREAKAGES`):** `hairline-grid` (cramped `gap: 1px` grids where "more room" means cell `padding`, never widening `gap`), `text-role`, `text-color`, `text-style`, and `undo`. Keeping the original 7 in `BREAKAGES` preserves the exact seeded RNG draws for frozen `seed 777`.
+- **Teacher fixes:** Adding a hairline-grid note to `SERVER_INSTRUCTIONS`, running `text-role` and `too-wide` with `--profile small` (avoiding `list_tokens` / `select_nodes`), and clearing Assist's repeat-call guard after edits lifted teacher keep rates to 20/20 on `text-role`, 15/20 on `hairline-grid`, and 42/50 on `too-wide`.
+
+**First Round 2 run (`weft-fix-qwen35-r2`, 850 steps):** trained in Unsloth Studio for 850 steps (0.99 epochs) on 954 examples (856 train / 98 valid) exported with `--max-reads-per-tool 1` (allowing 1 `get_layout` + 1 `get_canvas` to keep more `too-wide` turns: 97 vs 59 under `--max-reads 1`). Eval loss fell to 0.112. "Too wide" tripled (2 → 6 of 9) and the new capabilities scored 27/30 right away, but total layout fixes dipped 50 → 44. Inspecting the 16 drops showed three clear causes:
+
+1. **Relaxing `--max-reads 1` backfired.** Allowing `get_layout` + `get_canvas` doubled `get_canvas` calls (7 → 16) and pulled "flex lost" runs back into reading instead of setting `display: flex` (12 → 6 of 12).
+2. **Under-trained on the original layout mix.** 850 steps on 856 examples was 0.99 epochs (against Round 1's 1.51 epochs on 563 examples) while adding 293 new examples, and eval loss was still sloping down at step 850.
+3. **`undo_agent_change` misfired twice on single-turn prompts** like *"This used to be laid out properly, fix it."* Fixed by gating `undo_agent_change` through `smallTools({ canUndo })` in both Assist (`depth > 0`) and `export.mts` (prior edit in history), so single-turn requests never see it (`30/30` multi-turn examples get it, `0` single-turn examples do).
+
+**Second Round 2 run (`weft-fix-qwen35-r2b`, 1,250 steps):** trained on the gated `--max-reads 1` dataset (`901` examples: 807 train / 94 valid, still `59` `too-wide` vs Round 1's `33`) for 1,250 steps (**1.55 epochs**, 2h 39m). Eval loss fell smoothly across all 10 checkpoints to **0.106** with no uptick.
+
+| Benchmark | Round 1 (629 ex, `r1`, 1.5 ep) | Round 2a (954 ex, `rpt1`, 1.0 ep) | **Round 2b (901 ex, `r1` + gated undo, 1.55 ep)** |
+|---|---|---|---|
+| **Frozen seed 777 (layout)** | 50 / 60 (49 rerun) | 44 / 60 | **53 / 60 (56 / 60 rerun)** |
+| — Stacked row | 8 / 8 | 8 / 8 | **8 / 8** (8 / 8) |
+| — No gap | 14 / 16 | 14 / 16 | **15 / 16** (15 / 16) |
+| — One column | 5 / 6 | 2 / 6 | **5 / 6** (6 / 6) |
+| — No padding | 8 / 8 | 7 / 8 | **8 / 8** (8 / 8) |
+| — None | 1 / 1 | 1 / 1 | **1 / 1** (1 / 1) |
+| — Flex lost | 12 / 12 | 6 / 12 | **11 / 12** (12 / 12) |
+| — **Too wide** | **2 / 9** | 6 / 9 | **5 / 9** (6 / 9) |
+| `get_canvas` calls (seed 777) | 7 | 16 | 14 (13) |
+| `undo_agent_change` misfires (seed 777) | — | 2 | **0** (0) |
+| Median time per fix (seed 777) | 10.3 s | 3.7 s | **3.8 s** (3.9 s) |
+| **New seed 778 (30 Round-2 cases)** | — | 27 / 30 | **27 / 30** (median 4.7 s, 0 reads) |
+
+Every single fix showed up in the numbers: switching back to `--max-reads 1` and matching Round 1's 1.5-epoch budget recovered "flex lost" (6 → 11/12, 12/12 on rerun), "one column" (2 → 5/6, 6/6 on rerun), "no gap" (15/16) and "no padding" (8/8) while keeping "too wide" at **5–6 of 9** (up from 2/9). Between the two seed 777 runs (53 and 56), 4 cases flipped up and 1 flipped down—consistent with ~54–55 / 60 (~91%), ahead of the ~85% teacher. On `seed 778`, it hit **7/7** `text-style`, **8/8** `undo`, **4/4** `text-color`, **6/7** `text-role`, and **2/4** `hairline-grid`, with zero `get_canvas`/`get_layout` reads and zero `undo_agent_change` misfires on single-turn prompts.
+
 ## What's next
 
+- Sharpen `hairline-grid` (currently 2/4 on seed 778: one run still widened `gap` to 8px) with more hairline-grid examples or a short cue in `smallSystemPrompt`.
+- Teach multi-turn selection switches: in live testing, switching selection mid-chat pulled the 4B model back to Turn 1's node id in history (worked around immediately in `assist.ts` by starting a fresh history when the `small` profile moves to a different selection, while keeping history for follow-ups and undo on the same layer).
 - Find which Studio difference gained the five (every layer, or the prompt in the loss), one at a time.
-- Teach "too wide" better: the teacher's weakest breakage is now the students' too.
 - Try other students on the same data. The dataset is plain chat messages plus tool schemas, so any model mlx-lm can train and Ollama can serve is a candidate. Gemma 4 E4B is first.
 - Teach recovery: examples where a call is refused and the model does the right thing next.
 - Hold out whole documents for a stricter test.
