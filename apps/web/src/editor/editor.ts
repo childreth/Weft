@@ -21,7 +21,7 @@ import { useEditor } from './store';
 export const doc = new GridDocument();
 export const history = new History(doc);
 export const scene = new SceneStore(doc);
-export const { useNode, useChildren } = makeSceneHooks(scene);
+export const { useNode, useChildren, useOverrideVersion, useComponentVersion } = makeSceneHooks(scene);
 
 /**
  * - server (default): synced with the local Weft server, which owns

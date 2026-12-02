@@ -38,13 +38,15 @@ doc.fonts.observe(updateTokens);
 doc.tokens.observe(updateTokens);
 doc.themes.observe(updateTokens);
 
-const subscribeTokens = (l: () => void) => {
+export const getDocTokens = (): TokenSet => tokenSet;
+
+export const subscribeTokens = (l: () => void) => {
   tokenListeners.add(l);
   return () => void tokenListeners.delete(l);
 };
 
 /** Default tokens, the document's own tokens, a `font-family` token per document font, and every theme. */
-export const useDocTokens = (): TokenSet => useSyncExternalStore(subscribeTokens, () => tokenSet);
+export const useDocTokens = (): TokenSet => useSyncExternalStore(subscribeTokens, getDocTokens);
 
 export function useFlatTokens(): FlatToken[] {
   const tokens = useDocTokens();

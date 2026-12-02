@@ -1,16 +1,18 @@
-import { memo, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ARTBOARD_RESET_CSS, compileBreakpointCSS, compileStateCSS, compileTokensCSS, expandTree, flattenTree, type SceneNode } from '@weft/core';
-import { scene, useNode } from '../editor/editor';
+import { ARTBOARD_RESET_CSS, compileBreakpointCSS, compileStateCSS, compileTokensCSS, expandTree, flattenTree, type SceneNode, type TokenSet } from '@weft/core';
+import { scene, useNode, useOverrideVersion } from '../editor/editor';
 import { useEditor } from '../editor/store';
 import { installBehaviors } from './behaviors';
 import { startInteracting } from './interact';
-import { useDocTokens } from '../editor/fonts';
+import { getDocTokens, subscribeTokens, useDocTokens } from '../editor/fonts';
 import { NodeView } from './NodeView';
 
 // color-scheme: the editor's own (dark) would inherit into artboards and restyle default controls, unlike an exported page.
+// contain: layout style paint isolates mutations and style/paint invalidation within each artboard (:host already clips via overflow: hidden).
 const ARTBOARD_BASE_CSS = `
-:host { display: block; width: 100%; height: 100%; overflow: hidden; user-select: none; container: artboard / inline-size; color-scheme: normal; contain: layout; }
+:host { display: block; width: 100%; height: 100%; overflow: hidden; user-select: none; container: artboard / inline-size; color-scheme: normal; contain: layout style paint; }
+:host > * { --gf-zoom: 1; }
 :host([data-interact]) { user-select: auto; }
 /* Popovers and dialogs open inside the artboard (layout containment makes the host their containing block), not in the browser's top layer. */
 [data-gf-open] { display: block; z-index: 1000; }
@@ -20,10 +22,42 @@ ${ARTBOARD_RESET_CSS}
 [contenteditable] { user-select: text; cursor: text; outline: none; min-height: 1lh; min-width: 1ch; }
 `;
 
-/** Tokens (including the document's font tokens), compiled for a shadow root; any frame can take a theme. */
-function ArtboardStyles() {
+function compileArtboardTokens(tokens: TokenSet): string {
+  return `${compileTokensCSS(tokens, ':host', (mode) => `[data-theme="${mode}"]`)}\n${ARTBOARD_BASE_CSS}`;
+}
+
+/**
+ * One constructed CSSStyleSheet shared by every artboard shadow root via
+ * `adoptedStyleSheets`: avoids duplicating and re-parsing token CSS per artboard.
+ */
+const supportsAdoptedSheets =
+  typeof CSSStyleSheet === 'function' &&
+  'replaceSync' in CSSStyleSheet.prototype &&
+  typeof ShadowRoot === 'function' &&
+  'adoptedStyleSheets' in ShadowRoot.prototype;
+
+let sharedTokenSheet: CSSStyleSheet | null = null;
+let sharedTokenSubscribed = false;
+
+function getSharedTokenSheet(): CSSStyleSheet | null {
+  if (!supportsAdoptedSheets) return null;
+  if (!sharedTokenSheet) {
+    sharedTokenSheet = new CSSStyleSheet();
+    sharedTokenSheet.replaceSync(compileArtboardTokens(getDocTokens()));
+  }
+  if (!sharedTokenSubscribed) {
+    sharedTokenSubscribed = true;
+    subscribeTokens(() => {
+      sharedTokenSheet?.replaceSync(compileArtboardTokens(getDocTokens()));
+    });
+  }
+  return sharedTokenSheet;
+}
+
+/** Fallback `<style>` when constructable stylesheets are unavailable. */
+function FallbackArtboardStyles() {
   const tokens = useDocTokens();
-  const css = useMemo(() => `${compileTokensCSS(tokens, ':host', (mode) => `[data-theme="${mode}"]`)}\n${ARTBOARD_BASE_CSS}`, [tokens]);
+  const css = useMemo(() => compileArtboardTokens(tokens), [tokens]);
   return <style>{css}</style>;
 }
 
@@ -32,13 +66,20 @@ export const Artboard = memo(function Artboard({ id }: { id: string }) {
   const node = useNode(id);
   const hostRef = useRef<HTMLDivElement>(null);
   const [root, setRoot] = useState<ShadowRoot | null>(null);
+  const bpSheetRef = useRef<CSSStyleSheet | null>(null);
 
   const interacting = useEditor((s) => s.interacting.has(id));
   const selected = useEditor((s) => s.selection.includes(id));
 
   useLayoutEffect(() => {
     const host = hostRef.current!;
-    setRoot(host.shadowRoot ?? host.attachShadow({ mode: 'open' }));
+    const shadow = host.shadowRoot ?? host.attachShadow({ mode: 'open' });
+    const tokenSheet = getSharedTokenSheet();
+    if (tokenSheet) {
+      if (!bpSheetRef.current) bpSheetRef.current = new CSSStyleSheet();
+      shadow.adoptedStyleSheets = [tokenSheet, bpSheetRef.current];
+    }
+    setRoot(shadow);
   }, []);
 
   // Links, forms, popovers and dialogs: see installBehaviors.
@@ -83,8 +124,8 @@ export const Artboard = memo(function Artboard({ id }: { id: string }) {
       {root &&
         createPortal(
           <>
-            <ArtboardStyles />
-            <BreakpointStyles rootId={id} />
+            {!supportsAdoptedSheets && <FallbackArtboardStyles />}
+            <BreakpointStyles rootId={id} sheet={bpSheetRef.current} />
             <NodeView key={epoch} id={id} isRoot />
           </>,
           root,
@@ -102,22 +143,56 @@ function ClipMarker({ root }: { root: ShadowRoot }) {
   const [clipped, setClipped] = useState(false);
   useLayoutEffect(() => {
     let el: Element | null = null;
-    const check = () => {
-      if (el) setClipped(el.scrollHeight > el.clientHeight + 1);
-    };
-    const resize = new ResizeObserver(check);
-    const observe = () => {
-      resize.disconnect();
-      el = [...root.children].find((c) => c.tagName !== 'STYLE') ?? null;
+    const observed = new Set<Element>();
+    let raf = 0;
+
+    const checkNow = () => {
+      raf = 0;
       if (!el) return setClipped(false);
-      resize.observe(el);
-      for (const child of el.children) resize.observe(child);
-      check();
+      setClipped(el.scrollHeight > el.clientHeight + 1);
     };
-    const mutations = new MutationObserver(observe);
+    const scheduleCheck = () => {
+      if (!raf) raf = requestAnimationFrame(checkNow);
+    };
+
+    const resize = new ResizeObserver(scheduleCheck);
+    const syncObserved = () => {
+      const nextEl = [...root.children].find((c) => c.tagName !== 'STYLE') ?? null;
+      if (nextEl !== el) {
+        resize.disconnect();
+        observed.clear();
+        el = nextEl;
+        if (el) {
+          resize.observe(el);
+          observed.add(el);
+        }
+      }
+      if (el) {
+        const nextChildren = new Set<Element>(el.children);
+        for (const prev of observed) {
+          if (prev !== el && !nextChildren.has(prev)) {
+            resize.unobserve(prev);
+            observed.delete(prev);
+          }
+        }
+        for (const child of nextChildren) {
+          if (!observed.has(child)) {
+            resize.observe(child);
+            observed.add(child);
+          }
+        }
+      }
+    };
+
+    const mutations = new MutationObserver(() => {
+      syncObserved();
+      scheduleCheck();
+    });
     mutations.observe(root, { childList: true, subtree: true, characterData: true });
-    observe();
+    syncObserved();
+    checkNow();
     return () => {
+      if (raf) cancelAnimationFrame(raf);
       resize.disconnect();
       mutations.disconnect();
     };
@@ -131,26 +206,28 @@ function ClipMarker({ root }: { root: ShadowRoot }) {
  * them. Real states (:hover…) apply only in interact mode, so editing doesn't
  * flicker through them; the Inspector's Preview forces one on a layer.
  */
-function BreakpointStyles({ rootId }: { rootId: string }) {
-  const getCSS = useMemo(() => {
-    let nodes: typeof scene.nodes | null = null;
-    let css = '';
-    return () => {
-      if (scene.nodes !== nodes) {
-        nodes = scene.nodes;
-        // As drawn: an instance's layers take their rules from its component, which may be on another artboard.
-        const tree = expandTree(rootId, { node: (id) => scene.nodes.get(id), children: (id) => scene.children(id) });
-        const subtree: SceneNode[] = tree ? flattenTree(tree) : [];
-        css = [
-          compileBreakpointCSS(subtree, (condition) => `@container artboard (${condition})`),
-          compileStateCSS(subtree, { scope: ':host([data-interact])', preview: (state) => `[data-gf-preview="${state}"]` }),
-        ]
-          .filter(Boolean)
-          .join('\n');
-      }
-      return css;
-    };
-  }, [rootId]);
-  const css = useSyncExternalStore(scene.subscribe, getCSS);
+const BreakpointStyles = memo(function BreakpointStyles({ rootId, sheet }: { rootId: string; sheet: CSSStyleSheet | null }) {
+  const version = useOverrideVersion(rootId);
+  const css = useMemo(() => {
+    // As drawn: an instance's layers take their rules from its component, which may be on another artboard.
+    const tree = expandTree(rootId, { node: (id) => scene.nodes.get(id), children: (id) => scene.children(id) });
+    const subtree: SceneNode[] = tree ? flattenTree(tree) : [];
+    return [
+      compileBreakpointCSS(subtree, (condition) => `@container artboard (${condition})`),
+      compileStateCSS(subtree, { scope: ':host([data-interact])', preview: (state) => `[data-gf-preview="${state}"]` }),
+    ]
+      .filter(Boolean)
+      .join('\n');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rootId, version]);
+
+  const lastCss = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (!sheet || css === lastCss.current) return;
+    lastCss.current = css;
+    sheet.replaceSync(css);
+  }, [sheet, css]);
+
+  if (sheet) return null;
   return css ? <style data-breakpoints>{css}</style> : null;
-}
+});

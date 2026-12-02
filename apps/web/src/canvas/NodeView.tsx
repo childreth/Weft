@@ -1,20 +1,29 @@
-import { createElement, memo, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type CSSProperties, type ReactElement } from 'react';
+import { createElement, memo, useLayoutEffect, useMemo, useRef, type CSSProperties, type ReactElement } from 'react';
 import { VOID_TAGS, instanceTree, type SceneLookup, type SceneNode, type SceneTree } from '@weft/core';
 import { displaySrc } from '../editor/assets';
-import { doc, history, run, scene, useChildren, useNode } from '../editor/editor';
+import { doc, history, run, scene, useChildren, useComponentVersion, useNode } from '../editor/editor';
 import { useEditor } from '../editor/store';
 import { holdsSelection, isRevealable, reactAttributes } from './behaviors';
 import { nodeElements } from './elements';
 import { Model3DView } from './Model3DView';
 
-function registerRef(id: string) {
-  return (el: HTMLElement | null) => {
-    if (!el) return;
-    nodeElements.set(id, el);
-    return () => {
-      if (nodeElements.get(id) === el) nodeElements.delete(id);
+type RefCleanup = (el: HTMLElement | null) => (() => void) | void;
+const refCallbacks = new Map<string, RefCleanup>();
+
+function registerRef(id: string): RefCleanup {
+  let fn = refCallbacks.get(id);
+  if (!fn) {
+    fn = (el: HTMLElement | null) => {
+      if (!el) return;
+      nodeElements.set(id, el);
+      return () => {
+        if (nodeElements.get(id) === el) nodeElements.delete(id);
+        if (refCallbacks.get(id) === fn) refCallbacks.delete(id);
+      };
     };
-  };
+    refCallbacks.set(id, fn);
+  }
+  return fn;
 }
 
 function toStyle(node: Pick<SceneNode, 'styles' | 'hidden'>, isRoot: boolean): CSSProperties {
@@ -119,15 +128,13 @@ function drawnLayer(layer: SceneTree): ReactElement {
 }
 
 /**
- * An instance: its component's layers, worked out from the scene each time it
- * changes, under the instance's own element. Every instance looks again on any
- * edit (its component can be anywhere in the document); React then changes
- * only what differs.
+ * An instance: its component's layers, worked out from the scene only when
+ * this instance or its component's subtree changes, under the instance's own element.
  */
 function InstanceView({ node, props }: { node: SceneNode; props: Record<string, unknown> }) {
-  const nodes = useSyncExternalStore(scene.subscribe, () => scene.nodes);
+  const componentVersion = useComponentVersion(node.instance!.component);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const tree = useMemo(() => instanceTree(node, sceneLookup), [node, nodes]);
+  const tree = useMemo(() => instanceTree(node, sceneLookup), [node, componentVersion]);
   // Its component is gone: an empty frame that can still be selected and fixed.
   if (!tree) return createElement('div', { ...props, 'data-gf-missing': '' });
   const own: Record<string, unknown> = { ...props, ...reactAttributes(tree.attributes), style: toStyle(tree, false) };

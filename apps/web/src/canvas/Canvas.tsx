@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import {
   DEFAULT_ARTBOARD_STYLES,
   DEFAULT_FRAME_STYLES,
@@ -134,7 +134,6 @@ export function Canvas() {
   const camera = useEditor((s) => s.camera);
   const tool = useEditor((s) => s.tool);
   const spaceHeld = useEditor((s) => s.spaceHeld);
-  const artboardIds = useChildren(null);
 
   useEffect(() => {
     const el = containerRef.current!;
@@ -559,15 +558,25 @@ export function Canvas() {
           ['--gf-zoom' as string]: camera.zoom,
         }}
       >
-        {artboardIds.map((id) => (
-          <Artboard key={id} id={id} />
-        ))}
+        <ArtboardList />
       </div>
-      <SnapGuides guides={guides} />
+      {guides.length > 0 && <SnapGuides guides={guides} />}
       <SelectionOverlay containerRef={containerRef} draft={draft} drag={drag} />
     </div>
   );
 }
+
+/** Memoized artboard list so camera pan/zoom doesn't reconcile every artboard child. */
+const ArtboardList = memo(function ArtboardList() {
+  const artboardIds = useChildren(null);
+  return (
+    <>
+      {artboardIds.map((id) => (
+        <Artboard key={id} id={id} />
+      ))}
+    </>
+  );
+});
 
 /** Smart guides for the current drag, drawn in screen space. */
 function SnapGuides({ guides }: { guides: Guide[] }) {

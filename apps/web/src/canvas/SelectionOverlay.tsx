@@ -24,8 +24,24 @@ function handlePosition(box: Box, h: Handle): { left: number; top: number } {
 const sameBox = (a: Box | null, b: Box | null) =>
   a === b || (!!a && !!b && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h);
 const sameBoxes = (a: Box[], b: Box[]) => a.length === b.length && a.every((box, i) => sameBox(box, b[i]!));
-// A handful of cursors at most; structural comparison is cheap enough per frame.
-const sameCursors = (a: AgentCursor[], b: AgentCursor[]) => JSON.stringify(a) === JSON.stringify(b);
+function sameCursor(a: AgentCursor, b: AgentCursor): boolean {
+  return (
+    a.id === b.id &&
+    a.x === b.x &&
+    a.y === b.y &&
+    a.labelDx === b.labelDx &&
+    a.labelDy === b.labelDy &&
+    a.name === b.name &&
+    a.model === b.model &&
+    a.action === b.action &&
+    a.color === b.color &&
+    a.state === b.state &&
+    sameBoxes(a.outlines, b.outlines) &&
+    (a.visit === b.visit ||
+      (!!a.visit && !!b.visit && a.visit.key === b.visit.key && a.visit.id === b.visit.id && sameBox(a.visit.box, b.visit.box)))
+  );
+}
+const sameCursors = (a: AgentCursor[], b: AgentCursor[]) => a.length === b.length && a.every((c, i) => sameCursor(c, b[i]!));
 
 /** An element drag in progress: what moves, how far the pointer went (screen px), and where it would land. */
 export interface DragPreview {
@@ -71,7 +87,31 @@ export function SelectionOverlay({ containerRef, draft, drag }: Props) {
   // Animation time advances only in the rAF loop; re-measuring within a frame
   // (layout effect after our own setState) must give the same answer.
   const frameTime = useRef(performance.now());
+  const skipNextLayoutMeasure = useRef(false);
+  const lastMeasuredInputs = useRef<{
+    camera: ReturnType<typeof useEditor.getState>['camera'] | null;
+    selection: typeof selection;
+    hoveredId: typeof hoveredId;
+    activity: typeof activity;
+    collaborators: typeof collaborators;
+    drag: typeof drag;
+  } | null>(null);
+
+  const hasAgents = collaborators.some((c) => c.kind === 'agent');
+  const needsMeasurement = selection.length > 0 || hoveredId !== null || (activity?.ids.length ?? 0) > 0 || hasAgents || drag !== null;
+
   const measureAll = () => {
+    const camera = useEditor.getState().camera;
+    lastMeasuredInputs.current = { camera, selection, hoveredId, activity, collaborators, drag };
+    if (!needsMeasurement) {
+      const last = lastRef.current;
+      if (last.selected.length || last.hover || last.agent.length || last.cursors.length || !sameDrop(last.drop, NO_DROP)) {
+        lastRef.current = { selected: [], hover: null, agent: [], cursors: [], drop: NO_DROP };
+        skipNextLayoutMeasure.current = true;
+        setBoxes(lastRef.current);
+      }
+      return;
+    }
     const container = containerRef.current;
     if (!container) return;
     const c = container.getBoundingClientRect();
@@ -84,7 +124,7 @@ export function SelectionOverlay({ containerRef, draft, drag }: Props) {
     const selected = selection.map(measure).filter((b): b is Box => b !== null);
     const hover = hoveredId && !selection.includes(hoveredId) ? measure(hoveredId) : null;
     const agent = (activity?.ids ?? []).map(measure).filter((b): b is Box => b !== null);
-    const cursors = measureCursors(measure, c);
+    const cursors = hasAgents ? measureCursors(measure, c) : [];
     const drop = drag ? measureDragBoxes(drag, measure, c) : NO_DROP;
     const last = lastRef.current;
     if (
@@ -95,6 +135,7 @@ export function SelectionOverlay({ containerRef, draft, drag }: Props) {
       !sameDrop(drop, last.drop)
     ) {
       lastRef.current = { selected, hover, agent, cursors, drop };
+      skipNextLayoutMeasure.current = true;
       setBoxes(lastRef.current);
     }
   };
@@ -131,11 +172,29 @@ export function SelectionOverlay({ containerRef, draft, drag }: Props) {
 
   // The canvas re-renders this overlay on every camera change; measuring in a
   // layout effect keeps chrome in lockstep with the viewport (no 1-frame lag).
-  useLayoutEffect(() => measureRef.current());
+  useLayoutEffect(() => {
+    const prev = lastMeasuredInputs.current;
+    if (
+      skipNextLayoutMeasure.current &&
+      prev &&
+      prev.camera === useEditor.getState().camera &&
+      prev.selection === selection &&
+      prev.hoveredId === hoveredId &&
+      prev.activity === activity &&
+      prev.collaborators === collaborators &&
+      prev.drag === drag
+    ) {
+      skipNextLayoutMeasure.current = false;
+      return;
+    }
+    skipNextLayoutMeasure.current = false;
+    measureRef.current();
+  });
 
   // Layout can also change without a render here (text reflow, remote edits,
-  // font loading), so keep sampling every frame.
+  // font loading), so keep sampling every frame while anything is shown.
   useEffect(() => {
+    if (!needsMeasurement) return;
     let raf = 0;
     const tick = (time: number) => {
       frameTime.current = time;
@@ -144,7 +203,7 @@ export function SelectionOverlay({ containerRef, draft, drag }: Props) {
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, []);
+  }, [needsMeasurement]);
 
   const single = selection.length === 1 ? scene.nodes.get(selection[0]!) : undefined;
   const singleBox = boxes.selected.length === 1 ? boxes.selected[0] : undefined;
