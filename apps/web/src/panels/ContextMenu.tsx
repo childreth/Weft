@@ -1,13 +1,25 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { componentPropSpecs } from '@weft/core';
 import { copySelection, pasteHere, pasteToReplace } from '../editor/clipboard';
-import { doc, run, scene } from '../editor/editor';
+import {
+  canCreateComponent,
+  createComponent,
+  detachInstance,
+  goToComponent,
+  insertInstance,
+  instanceCountOf,
+  removeComponent,
+  sceneLookup,
+  suggestPropName,
+} from '../editor/components';
+import { doc, history, run, scene } from '../editor/editor';
 import { useEditor } from '../editor/store';
-import { zoomTo } from '../editor/viewport';
 
 type Item = { label: string; keys?: string; disabled?: boolean; run: () => void } | 'divider';
 
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 const MOD = isMac ? '⌘' : 'Ctrl+';
+const OPT = isMac ? '⌥' : 'Alt+';
 
 /** The canvas's right-click menu. Opened by the canvas (`setContextMenu`); closes on any outside click, Escape, scroll or blur. */
 export function ContextMenu() {
@@ -67,15 +79,60 @@ export function ContextMenu() {
   ];
   if (node && instance) {
     const main = instance.component;
-    items.push('divider', {
+    const source = menu.sourceId ? scene.nodes.get(menu.sourceId) : undefined;
+    items.push('divider');
+    if (source?.type === 'text' && source.tag !== 'textarea' && !node.locked) {
+      if (source.bind?.text) {
+        const propName = source.bind.text;
+        items.push({
+          label: `Edit "${propName}" text`,
+          run: () => {
+            history.beginGesture();
+            useEditor.getState().select([node.id]);
+            useEditor.getState().setEditingProp({ instanceId: node.id, sourceId: source.id, propName });
+          },
+        });
+      } else {
+        items.push({
+          label: 'Bind text to prop',
+          run: () => {
+            const existing = new Set(Object.keys(componentPropSpecs(main, sceneLookup)));
+            const propName = suggestPropName(source.name === 'Text' ? 'label' : source.name, existing);
+            run(() => doc.updateNode(source.id, { bind: { text: propName } }));
+            if (doc.getNode(source.id)?.bind?.text === propName) {
+              history.beginGesture();
+              useEditor.getState().select([node.id]);
+              useEditor.getState().setEditingProp({ instanceId: node.id, sourceId: source.id, propName });
+            }
+          },
+        });
+      }
+    }
+    if (source && source.id !== main && scene.nodes.has(source.id)) {
+      items.push({
+        label: `Edit "${source.name}" in component`,
+        run: () => goToComponent(source.id),
+      });
+    }
+    items.push({
       label: 'Go to component',
       disabled: !scene.nodes.has(main),
-      run: () => {
-        useEditor.getState().select([main]);
-        zoomTo(useEditor.getState().camera.zoom, [main]);
-      },
+      run: () => goToComponent(main),
     });
-    items.push({ label: 'Detach instance', run: () => void run(() => doc.updateNode(node.id, { instance: null })) });
+    items.push({ label: 'Detach instance', run: () => detachInstance(node.id) });
+  } else if (node?.component) {
+    const count = instanceCountOf(node.id);
+    items.push(
+      'divider',
+      { label: 'Insert instance', run: () => void insertInstance(node.id) },
+      { label: 'Remove component', disabled: count > 0, run: () => removeComponent(node.id) },
+    );
+  } else if (node && canCreateComponent(node.id)) {
+    items.push('divider', {
+      label: 'Create component',
+      keys: `${OPT}${MOD}K`,
+      run: () => createComponent(node.id),
+    });
   }
 
   const buttons = () => [...(ref.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [])];

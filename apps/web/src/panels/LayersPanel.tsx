@@ -1,6 +1,7 @@
-import { memo, useEffect, useRef, useState, type DragEvent, type MouseEvent } from 'react';
+import { memo, useEffect, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from 'react';
 import { create } from 'zustand';
 import { VOID_TAGS, type SceneNode } from '@weft/core';
+import { goToComponent, insertInstance, useDocumentComponents } from '../editor/components';
 import { doc, run, scene, useChildren, useNode } from '../editor/editor';
 import { useEditor } from '../editor/store';
 
@@ -267,9 +268,77 @@ const LayerRow = memo(function LayerRow({ id, depth }: { id: string; depth: numb
   );
 });
 
+function ComponentsList() {
+  const components = useDocumentComponents();
+  const selection = useEditor((s) => s.selection);
+  const [query, setQuery] = useState('');
+  const q = query.trim().toLowerCase();
+  const filtered = q ? components.filter((c) => c.name.toLowerCase().includes(q) || c.tag.toLowerCase().includes(q)) : components;
+
+  return (
+    <div className="gf-comp-list" data-testid="components-panel">
+      {components.length > 3 && (
+        <div className="gf-comp-search">
+          <input
+            className="gf-input"
+            aria-label="Filter components"
+            placeholder="Filter components…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </div>
+      )}
+      {components.length === 0 ? (
+        <p className="gf-empty">No components yet. Select a layer and press ⌥⌘K or right-click → Create component.</p>
+      ) : filtered.length === 0 ? (
+        <p className="gf-empty">No components match “{query}”.</p>
+      ) : (
+        filtered.map((c) => {
+          const active = selection.length === 1 && selection[0] === c.id;
+          return (
+            <div
+              key={c.id}
+              className={`gf-comp-item${active ? ' is-selected' : ''}`}
+              data-testid={`component-item-${c.id}`}
+              title={`${c.name} <${c.tag}> · Click to go to component, double-click or + to insert an instance`}
+              onClick={() => goToComponent(c.id)}
+              onDoubleClick={() => void insertInstance(c.id)}
+            >
+              <span className="gf-comp-icon" aria-hidden="true">
+                ◆
+              </span>
+              <span className="gf-comp-name">{c.name}</span>
+              <span className="gf-comp-counts" title={`${c.propCount} props, ${c.instances} instances`}>
+                {c.instances}×
+              </span>
+              <button
+                type="button"
+                className="gf-comp-insert"
+                aria-label={`Insert ${c.name}`}
+                data-testid={`insert-component-${c.id}`}
+                title={`Insert an instance of ${c.name}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void insertInstance(c.id);
+                }}
+              >
+                +
+              </button>
+            </div>
+          );
+        })
+      )}
+    </div>
+  );
+}
+
 export function LayersPanel() {
   const rootIds = useChildren(null);
   const selection = useEditor((s) => s.selection);
+  const components = useDocumentComponents();
+  const [tab, setTab] = useState<'layers' | 'components'>('layers');
+  const layersTabRef = useRef<HTMLButtonElement>(null);
+  const compsTabRef = useRef<HTMLButtonElement>(null);
 
   // Reveal layers selected elsewhere (canvas, agents) by expanding their ancestors.
   useEffect(() => {
@@ -279,12 +348,53 @@ export function LayersPanel() {
     }
   }, [selection]);
 
+  const onTabKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') return;
+    e.preventDefault();
+    const next =
+      e.key === 'Home' ? 'layers' : e.key === 'End' ? 'components' : tab === 'layers' ? 'components' : 'layers';
+    setTab(next);
+    (next === 'layers' ? layersTabRef : compsTabRef).current?.focus();
+  };
+
   return (
     <aside className="gf-panel gf-layers" data-testid="layers">
-      <h2 className="gf-panel-title">Layers</h2>
-      {rootIds.map((id) => (
-        <LayerRow key={id} id={id} depth={0} />
-      ))}
+      <div className="gf-sidebar-tabs" role="tablist" aria-label="Sidebar" onKeyDown={onTabKeyDown}>
+        <button
+          ref={layersTabRef}
+          type="button"
+          role="tab"
+          id="sidebar-tab-layers"
+          className="gf-sidebar-tab"
+          aria-selected={tab === 'layers'}
+          tabIndex={tab === 'layers' ? 0 : -1}
+          onClick={() => setTab('layers')}
+        >
+          Layers
+        </button>
+        <button
+          ref={compsTabRef}
+          type="button"
+          role="tab"
+          id="sidebar-tab-components"
+          className="gf-sidebar-tab"
+          data-testid="components-tab"
+          aria-selected={tab === 'components'}
+          tabIndex={tab === 'components' ? 0 : -1}
+          onClick={() => setTab('components')}
+        >
+          Components
+          {components.length > 0 && <span className="gf-tab-count">{components.length}</span>}
+        </button>
+      </div>
+      <div role="tabpanel" aria-labelledby="sidebar-tab-layers" hidden={tab !== 'layers'}>
+        {rootIds.map((id) => (
+          <LayerRow key={id} id={id} depth={0} />
+        ))}
+      </div>
+      <div role="tabpanel" aria-labelledby="sidebar-tab-components" hidden={tab !== 'components'}>
+        <ComponentsList />
+      </div>
     </aside>
   );
 }

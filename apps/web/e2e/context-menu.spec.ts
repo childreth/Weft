@@ -13,7 +13,7 @@ test('context menu copies, pastes here, and pastes to replace', async ({ page, c
   await page.locator('figure').click({ button: 'right' });
   await expect(menu(page)).toBeVisible();
   expect(await page.evaluate(() => window.weft.doc.getNode(window.weft.editor.getState().selection[0]!)?.tag)).toBe('figure');
-  await expect(menu(page).getByRole('menuitem')).toHaveText([/Copy/, /Paste here/, 'Paste to replace']);
+  await expect(menu(page).getByRole('menuitem')).toHaveText([/Copy/, /Paste here/, 'Paste to replace', /Create component/]);
   await expect(item(page, 'Go to component')).toHaveCount(0);
   await item(page, 'Copy').click();
   await expect(menu(page)).toHaveCount(0);
@@ -66,7 +66,15 @@ test('context menu on an instance goes to its component or detaches it', async (
   const instance = page.locator(`.gf-artboard-host [data-gf-id="${ids.copy}"]`);
   await instance.scrollIntoViewIfNeeded();
   await instance.click({ button: 'right' });
-  await expect(menu(page).getByRole('menuitem')).toHaveText([/Copy/, /Paste here/, 'Paste to replace', 'Go to component', 'Detach instance']);
+  await expect(menu(page).getByRole('menuitem')).toHaveText([
+    /Copy/,
+    /Paste here/,
+    'Paste to replace',
+    'Bind text to prop',
+    'Edit "Text" in component',
+    'Go to component',
+    'Detach instance',
+  ]);
   await expect(menu(page).getByRole('separator')).toHaveCount(1);
   await page.screenshot({ path: 'test-results/m3-context-menu.png' });
 

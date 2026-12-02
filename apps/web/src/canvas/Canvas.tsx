@@ -8,6 +8,7 @@ import {
   type ArtboardFrame,
 } from '@weft/core';
 import { imageFiles, insertImages } from '../editor/assets';
+import { goToComponent } from '../editor/components';
 import { doc, history, isLocked, recordHugHeight, run, scene, useChildren } from '../editor/editor';
 import { useEditor, type Camera } from '../editor/store';
 import { Artboard } from './Artboard';
@@ -57,17 +58,21 @@ const MIN_ARTBOARD = 40;
 interface Hit {
   id: string | null;
   label: boolean;
+  /** When clicking inside a component instance, the component layer (`data-gf-src`) under the pointer. */
+  source: string | null;
 }
 
 /** Resolves the node under a pointer event, piercing artboard shadow roots. Locked layers are click-through. */
 export function hitTest(event: Event): Hit {
+  let source: string | null = null;
   for (const target of event.composedPath()) {
     if (!(target instanceof HTMLElement)) continue;
-    if (target.dataset.artboardLabel) return { id: target.dataset.artboardLabel, label: true };
-    if (target.dataset.gfId && !isLocked(target.dataset.gfId)) return { id: target.dataset.gfId, label: false };
+    if (target.dataset.artboardLabel) return { id: target.dataset.artboardLabel, label: true, source: null };
+    if (!source && target.dataset.gfSrc) source = target.dataset.gfSrc;
+    if (target.dataset.gfId && !isLocked(target.dataset.gfId)) return { id: target.dataset.gfId, label: false, source };
     if (target.dataset.canvas !== undefined) break;
   }
-  return { id: null, label: false };
+  return { id: null, label: false, source: null };
 }
 
 /** The frame that should receive a child inserted at `id`. */
@@ -189,8 +194,16 @@ export function Canvas() {
       }
       const hit = hitTest(e);
 
-      // Let the caret move inside the text being edited.
+      // Let the caret move inside the text (or bound instance text prop) being edited.
       if (state.editingTextId && hit.id === state.editingTextId && !hit.label) return;
+      if (
+        state.editingProp &&
+        hit.id === state.editingProp.instanceId &&
+        (hit.source ?? scene.nodes.get(hit.id)?.instance?.component) === state.editingProp.sourceId &&
+        !hit.label
+      ) {
+        return;
+      }
       commitActiveText?.();
 
       if (e.button === 1 || (e.button === 0 && state.spaceHeld)) {
@@ -249,6 +262,11 @@ export function Canvas() {
         state.select(
           state.selection.includes(hit.id) ? state.selection.filter((s) => s !== hit.id) : [...state.selection, hit.id],
         );
+        return;
+      }
+      // ⌘-clicking an inner layer of an instance jumps straight to that layer in the main component.
+      if ((e.metaKey || e.ctrlKey) && hit.source && !hit.label && scene.nodes.has(hit.source)) {
+        goToComponent(hit.source);
         return;
       }
       const inGroup = state.selection.length > 1 && state.selection.includes(hit.id);
@@ -462,11 +480,37 @@ export function Canvas() {
 
     const onDoubleClick = (e: MouseEvent) => {
       if (interactingArtboard(e)) return;
-      const { id, label } = hitTest(e);
+      const { id, label, source } = hitTest(e);
       if (!id || label) return;
       const node = scene.nodes.get(id);
+      if (!node || node.locked) return;
+      if (node.instance) {
+        const sourceId = source ?? node.instance.component;
+        const sourceNode = scene.nodes.get(sourceId);
+        if (!sourceNode) return;
+        const state = useEditor.getState();
+        state.select([id]);
+        if (sourceNode.type === 'text' && sourceNode.tag !== 'textarea') {
+          if (sourceNode.bind?.text) {
+            history.beginGesture();
+            state.setEditingProp({ instanceId: id, sourceId, propName: sourceNode.bind.text });
+            return;
+          }
+          const layerName = sourceNode.name === 'Text' && sourceNode.text ? sourceNode.text.slice(0, 24) : sourceNode.name;
+          state.setNotice(`"${layerName}" isn't bound to a prop yet — right-click to bind it, or ⌘-click to edit in the main component`);
+          return;
+        }
+        const boundProp =
+          Object.values(sourceNode.bind?.styles ?? {})[0] ?? Object.values(sourceNode.bind?.attributes ?? {})[0];
+        if (boundProp) {
+          state.focusProp(id, boundProp);
+        } else {
+          state.setNotice(`"${sourceNode.name}" has no bound props — ⌘-click or right-click to edit in the main component`);
+        }
+        return;
+      }
       // A textarea's text is its starting value, edited in the Inspector: it can't be typed into on the canvas.
-      if (node?.type === 'text' && !node.locked && node.tag !== 'textarea') {
+      if (node.type === 'text' && node.tag !== 'textarea') {
         history.beginGesture();
         useEditor.getState().select([id]);
         useEditor.getState().setEditingText(id);
@@ -494,7 +538,13 @@ export function Canvas() {
       const hit = hitTest(e);
       if (!hit.id) state.select([]);
       else if (!state.selection.includes(hit.id)) state.select([hit.id]);
-      state.setContextMenu({ x: e.clientX, y: e.clientY, point: toCanvas(e.clientX, e.clientY), onLayer: !!hit.id });
+      state.setContextMenu({
+        x: e.clientX,
+        y: e.clientY,
+        point: toCanvas(e.clientX, e.clientY),
+        onLayer: !!hit.id,
+        sourceId: hit.source ?? undefined,
+      });
     };
 
     const onPointerLeave = () => {

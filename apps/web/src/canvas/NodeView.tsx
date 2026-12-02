@@ -2,7 +2,7 @@ import { createElement, memo, useLayoutEffect, useMemo, useRef, type CSSProperti
 import { VOID_TAGS, instanceTree, type SceneLookup, type SceneNode, type SceneTree } from '@weft/core';
 import { displaySrc } from '../editor/assets';
 import { doc, history, run, scene, useChildren, useComponentVersion, useNode } from '../editor/editor';
-import { useEditor } from '../editor/store';
+import { useEditor, type EditingProp } from '../editor/store';
 import { holdsSelection, isRevealable, reactAttributes } from './behaviors';
 import { nodeElements } from './elements';
 import { Model3DView } from './Model3DView';
@@ -88,6 +88,68 @@ function EditableText({ node, props }: { node: SceneNode; props: Record<string, 
   });
 }
 
+/** Inline canvas text editor for a bound text prop on a component instance. */
+function EditablePropText({
+  tag,
+  text,
+  instanceId,
+  propName,
+  props,
+}: {
+  tag: string;
+  text: string;
+  instanceId: string;
+  propName: string;
+  props: Record<string, unknown>;
+}) {
+  const ref = useRef<HTMLElement | null>(null);
+  const register = props.ref as ((el: HTMLElement | null) => void | (() => void)) | undefined;
+
+  useLayoutEffect(() => {
+    const el = ref.current!;
+    el.textContent = text;
+    el.focus();
+    getSelection()?.selectAllChildren(el);
+    let done = false;
+    const commit = () => {
+      if (done) return;
+      done = true;
+      commitActiveText = null;
+      const next = el.innerText.replace(/\n$/, '');
+      if (doc.has(instanceId)) {
+        run(() => doc.updateNode(instanceId, { props: { [propName]: next } }));
+      }
+      history.endGesture();
+      useEditor.getState().setEditingProp(null);
+    };
+    commitActiveText = commit;
+    return () => {
+      if (commitActiveText === commit) commitActiveText = null;
+    };
+    // Only on mount: the DOM owns the text while editing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  return createElement(tag, {
+    ...props,
+    ref: (el: HTMLElement | null) => {
+      ref.current = el;
+      return register?.(el);
+    },
+    contentEditable: 'plaintext-only',
+    suppressContentEditableWarning: true,
+    spellCheck: false,
+    onBlur: () => commitActiveText?.(),
+    onKeyDown: (e: KeyboardEvent) => {
+      e.stopPropagation();
+      if (e.key === 'Escape' || (e.key === 'Enter' && !e.shiftKey)) {
+        e.preventDefault();
+        commitActiveText?.();
+      }
+    },
+  });
+}
+
 const sceneLookup: SceneLookup = { node: (id) => scene.nodes.get(id), children: (id) => scene.children(id) };
 
 /**
@@ -95,7 +157,7 @@ const sceneLookup: SceneLookup = { node: (id) => scene.nodes.get(id), children: 
  * instance, and its breakpoint and state rules find it by `data-gf-src`, the
  * component layer it comes from.
  */
-function drawnLayer(layer: SceneTree): ReactElement {
+function drawnLayer(layer: SceneTree, editingProp: EditingProp | null): ReactElement {
   const props: Record<string, unknown> = {
     ...reactAttributes(layer.attributes),
     key: layer.id,
@@ -121,10 +183,23 @@ function drawnLayer(layer: SceneTree): ReactElement {
   }
   if (layer.type === 'text') {
     if (layer.tag === 'textarea') return createElement(layer.tag, { ...props, defaultValue: layer.text ?? '' });
+    if (editingProp && layer.source === editingProp.sourceId) {
+      const { key, ...rest } = props;
+      return (
+        <EditablePropText
+          key={key as string}
+          tag={layer.tag}
+          text={layer.text ?? ''}
+          instanceId={editingProp.instanceId}
+          propName={editingProp.propName}
+          props={rest}
+        />
+      );
+    }
     return createElement(layer.tag, props, layer.text);
   }
   if (VOID_TAGS.has(layer.tag)) return createElement(layer.tag, props);
-  return createElement(layer.tag, props, layer.children.map(drawnLayer));
+  return createElement(layer.tag, props, layer.children.map((child) => drawnLayer(child, editingProp)));
 }
 
 /**
@@ -133,6 +208,7 @@ function drawnLayer(layer: SceneTree): ReactElement {
  */
 function InstanceView({ node, props }: { node: SceneNode; props: Record<string, unknown> }) {
   const componentVersion = useComponentVersion(node.instance!.component);
+  const editingProp = useEditor((s) => (s.editingProp?.instanceId === node.id ? s.editingProp : null));
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const tree = useMemo(() => instanceTree(node, sceneLookup), [node, componentVersion]);
   // Its component is gone: an empty frame that can still be selected and fixed.
@@ -153,9 +229,22 @@ function InstanceView({ node, props }: { node: SceneNode; props: Record<string, 
       />
     );
   }
-  if (tree.type === 'text') return createElement(tree.tag, own, tree.text);
+  if (tree.type === 'text') {
+    if (editingProp && editingProp.sourceId === node.instance!.component && tree.tag !== 'textarea') {
+      return (
+        <EditablePropText
+          tag={tree.tag}
+          text={tree.text ?? ''}
+          instanceId={editingProp.instanceId}
+          propName={editingProp.propName}
+          props={own}
+        />
+      );
+    }
+    return createElement(tree.tag, own, tree.text);
+  }
   if (VOID_TAGS.has(tree.tag)) return createElement(tree.tag, own);
-  return createElement(tree.tag, own, tree.children.map(drawnLayer));
+  return createElement(tree.tag, own, tree.children.map((child) => drawnLayer(child, editingProp)));
 }
 
 export const NodeView = memo(function NodeView({ id, isRoot = false }: { id: string; isRoot?: boolean }) {

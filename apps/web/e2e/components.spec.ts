@@ -171,3 +171,141 @@ test('bars that differ in height and color become instances that keep them, thro
   expect(await bar(2).evaluate((el) => getComputedStyle(el).height)).toBe('72px');
   await page.screenshot({ path: 'test-results/m5-style-props.png' });
 });
+
+test('editor UI: create component, bind text and style props, insert instance, edit and reset props', async ({ page }) => {
+  await page.goto('/?ephemeral');
+  await page.waitForFunction(() => window.weft?.scene.nodes.size > 0);
+  const ids = await page.evaluate(() => {
+    const nodes = window.weft.doc.getNodes();
+    const card = nodes.find((n) => n.tag === 'article')!;
+    const heading = window.weft.doc.getChildren(card.id).find((n) => n.tag === 'h2')!;
+    return { card: card.id, heading: heading.id, cardName: card.name, defaultText: heading.text ?? '' };
+  });
+
+  // 1. Create a component from the Inspector.
+  await page.evaluate((id) => window.weft.editor.getState().select([id]), ids.card);
+  await page.getByTestId('create-component-btn').click();
+  await expect(page.getByTestId('component-section')).toBeVisible();
+  expect(await page.evaluate((id) => window.weft.doc.getNode(id)?.component, ids.card)).toBe(true);
+
+  // 2. Bind the heading text to a prop inside the component.
+  await page.evaluate((id) => window.weft.editor.getState().select([id]), ids.heading);
+  await page.getByTestId('bind-text-btn').click();
+  const textPropInput = page.getByLabel('Bind text to prop');
+  await textPropInput.fill('heading');
+  await textPropInput.press('Enter');
+  expect(await page.evaluate((id) => window.weft.doc.getNode(id)?.bind?.text, ids.heading)).toBe('heading');
+
+  // 3. Bind backgroundColor on the component root through Prop bindings.
+  await page.evaluate((id) => window.weft.editor.getState().select([id]), ids.card);
+  await page.getByLabel('Bind style to prop').click();
+  const pickerInput = page.getByTestId('style-picker').locator('input');
+  await pickerInput.fill('background color');
+  await pickerInput.press('Enter');
+  await expect(page.getByTestId('bind-style-backgroundColor')).toBeVisible();
+  await expect(page.getByTestId('component-prop-summary')).toContainText('◆ heading');
+  await expect(page.getByTestId('component-prop-summary')).toContainText('◆ backgroundColor');
+
+  // 4. Open Components tab in the sidebar and insert an instance.
+  await page.getByTestId('components-tab').click();
+  await expect(page.getByTestId(`component-item-${ids.card}`)).toBeVisible();
+  await page.getByTestId(`insert-component-${ids.card}`).click();
+  const instanceId = await page.evaluate(() => window.weft.editor.getState().selection[0]!);
+  expect(instanceId).not.toBe(ids.card);
+  await expect(page.getByTestId('instance-props')).toBeVisible();
+
+  // 5. Edit text and style props on the instance in the Inspector.
+  const headingInput = page.getByTestId('instance-prop-heading').getByLabel('heading', { exact: true });
+  await headingInput.fill('Custom card');
+  await headingInput.press('Enter');
+  const drawnHeading = page.locator(`.gf-artboard-host [data-gf-id="${instanceId}"] [data-gf-src="${ids.heading}"]`);
+  await expect(drawnHeading).toHaveText('Custom card');
+
+  const bgInput = page.getByTestId('instance-prop-backgroundColor').getByLabel('backgroundColor', { exact: true });
+  await bgInput.fill('var(--color-primary-container)');
+  await bgInput.press('Enter');
+  await expect.poll(() =>
+    page.evaluate((id) => window.weft.doc.getNode(id)?.instance?.props.backgroundColor, instanceId),
+  ).toBe('var(--color-primary-container)');
+
+  await page.screenshot({ path: 'test-results/m5-components-ui.png' });
+
+  // Reset heading prop back to component default.
+  await page.getByLabel('Reset heading').click();
+  await expect(drawnHeading).toHaveText(ids.defaultText);
+
+  // 6. Go to component: Remove is disabled while the instance exists.
+  await page.getByTestId('go-to-component-btn').click();
+  expect(await page.evaluate(() => window.weft.editor.getState().selection)).toEqual([ids.card]);
+  await expect(page.getByTestId('remove-component-btn')).toBeDisabled();
+
+  // 7. Detach the instance, then Remove the component cleanly.
+  await page.evaluate((id) => window.weft.editor.getState().select([id]), instanceId);
+  await page.getByTestId('detach-instance-btn').click();
+  expect(await page.evaluate((id) => window.weft.doc.getNode(id)?.instance, instanceId)).toBeUndefined();
+
+  await page.evaluate((id) => window.weft.editor.getState().select([id]), ids.card);
+  await expect(page.getByTestId('remove-component-btn')).toBeEnabled();
+  await page.getByTestId('remove-component-btn').click();
+  expect(await page.evaluate((id) => window.weft.doc.getNode(id)?.component, ids.card)).toBeUndefined();
+});
+
+test('direct-edit props: double-click edits bound text inline, ⌘-click jumps to inner layer, style row ◆ toggles binding', async ({ page }) => {
+  await page.goto('/?ephemeral');
+  await page.waitForFunction(() => window.weft?.scene.nodes.size > 0);
+  await page.evaluate(() => window.weft.editor.getState().setCamera({ x: 80, y: -220, zoom: 0.75 }));
+  const ids = await page.evaluate(() => {
+    const { doc } = window.weft;
+    const root = doc.getChildren(null)[0]!.id;
+    const row = doc.createNode({
+      type: 'frame',
+      name: 'Cards',
+      parentId: root,
+      styles: { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '16px', padding: '24px' },
+    });
+    const main = doc.createNode({
+      type: 'frame',
+      tag: 'article',
+      name: 'Feature card',
+      parentId: row,
+      component: true,
+      styles: { display: 'grid', gap: '8px', padding: '16px', border: '1px solid var(--color-outline)', borderColor: 'var(--color-outline)' },
+    });
+    const title = doc.createNode({ type: 'text', tag: 'h3', name: 'Title', parentId: main, text: 'Fast', bind: { text: 'title' } });
+    const sub = doc.createNode({ type: 'text', tag: 'p', name: 'Subtitle', parentId: main, text: 'Built on DOM' });
+    const inst = doc.createNode({ type: 'frame', name: 'Card 2', parentId: row, instance: { component: main, props: { title: 'Direct' } } });
+    return { main, title, sub, inst };
+  });
+
+  const drawnTitle = page.locator(`.gf-artboard-host [data-gf-id="${ids.inst}"] [data-gf-src="${ids.title}"]`);
+  const drawnSub = page.locator(`.gf-artboard-host [data-gf-id="${ids.inst}"] [data-gf-src="${ids.sub}"]`);
+
+  // 1. Double-clicking bound text inside an instance edits the prop directly on the canvas.
+  await drawnTitle.dblclick();
+  await page.keyboard.type('Edited inline');
+  await page.keyboard.press('Enter');
+  await expect(drawnTitle).toHaveText('Edited inline');
+  expect(await page.evaluate((id) => window.weft.doc.getNode(id)?.instance?.props.title, ids.inst)).toBe('Edited inline');
+
+  // Undo reverts the inline prop edit in one step.
+  await page.keyboard.press('Meta+z');
+  await expect(drawnTitle).toHaveText('Direct');
+
+  // 2. Right-clicking unbound text inside an instance can bind it to a prop and start editing immediately.
+  await drawnSub.click({ button: 'right' });
+  await page.getByTestId('context-menu').getByRole('menuitem', { name: 'Bind text to prop' }).click();
+  await page.keyboard.type('Zero drift');
+  await page.keyboard.press('Enter');
+  await expect(drawnSub).toHaveText('Zero drift');
+  expect(await page.evaluate((id) => window.weft.doc.getNode(id)?.bind?.text, ids.sub)).toBe('subtitle');
+
+  // 3. ⌘-clicking an inner layer of an instance jumps straight to that layer in the main component.
+  await drawnSub.click({ modifiers: ['Meta'] });
+  expect(await page.evaluate(() => window.weft.editor.getState().selection)).toEqual([ids.sub]);
+
+  // 4. Clicking ◆ on a StyleRow inside the component binds borderColor in one click.
+  await page.evaluate((id) => window.weft.editor.getState().select([id]), ids.main);
+  await page.getByRole('button', { name: 'Bind borderColor to prop' }).click();
+  expect(await page.evaluate((id) => window.weft.doc.getNode(id)?.bind?.styles?.borderColor, ids.main)).toBe('borderColor');
+  await page.screenshot({ path: 'test-results/m5-component-main.png' });
+});

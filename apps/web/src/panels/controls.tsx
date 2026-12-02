@@ -48,9 +48,19 @@ export function CommitInput({ value, onCommit, label, list, placeholder, multili
   );
 }
 
-export function Section({ title, children, actions }: { title: string; children: ReactNode; actions?: ReactNode }) {
+export function Section({
+  title,
+  children,
+  actions,
+  testId,
+}: {
+  title: string;
+  children: ReactNode;
+  actions?: ReactNode;
+  testId?: string;
+}) {
   return (
-    <section className="gf-section">
+    <section className="gf-section" data-testid={testId}>
       <header className="gf-section-header">
         <h2>{title}</h2>
         {actions}

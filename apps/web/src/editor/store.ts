@@ -49,12 +49,20 @@ export interface AgentActivity {
 export const MIN_ZOOM = 0.05;
 export const MAX_ZOOM = 32;
 
-/** An open context menu: where it shows (client px), the canvas point clicked, and whether that was on a layer. */
+/** An open context menu: where it shows (client px), the canvas point clicked, whether that was on a layer, and any component source layer hit inside an instance. */
 export interface ContextMenuState {
   x: number;
   y: number;
   point: { x: number; y: number };
   onLayer: boolean;
+  sourceId?: string;
+}
+
+/** Inline text editing of a bound text prop directly on a component instance. */
+export interface EditingProp {
+  instanceId: string;
+  sourceId: string;
+  propName: string;
 }
 
 interface EditorState {
@@ -64,6 +72,9 @@ interface EditorState {
   selection: string[];
   hoveredId: string | null;
   editingTextId: string | null;
+  editingProp: EditingProp | null;
+  /** Briefly highlights and scrolls a prop row in the Inspector (e.g. after double-clicking a bound layer on an instance). */
+  focusedProp: { instanceId: string; propName: string; seq: number } | null;
   spaceHeld: boolean;
   notice: string | null;
   connection: ConnectionStatus;
@@ -83,6 +94,8 @@ interface EditorState {
   select(ids: string[]): void;
   setHovered(id: string | null): void;
   setEditingText(id: string | null): void;
+  setEditingProp(editing: EditingProp | null): void;
+  focusProp(instanceId: string, propName: string): void;
   setSpaceHeld(held: boolean): void;
   setNotice(notice: string | null): void;
   setConnection(connection: ConnectionStatus): void;
@@ -105,6 +118,8 @@ export const useEditor = create<EditorState>()((set, get) => ({
   selection: [],
   hoveredId: null,
   editingTextId: null,
+  editingProp: null,
+  focusedProp: null,
   spaceHeld: false,
   notice: null,
   connection: 'local',
@@ -122,10 +137,17 @@ export const useEditor = create<EditorState>()((set, get) => ({
     const k = zoom / c.zoom;
     set({ camera: { zoom, x: px - (px - c.x) * k, y: py - (py - c.y) * k } });
   },
-  // A preview belongs to the selected layer: selecting something else ends it.
-  select: (selection) => set((s) => ({ selection, ...(s.statePreview && !selection.includes(s.statePreview.id) && { statePreview: null }) })),
+  // A preview or prop focus belongs to the selected layer: selecting something else ends it.
+  select: (selection) =>
+    set((s) => ({
+      selection,
+      ...(s.statePreview && !selection.includes(s.statePreview.id) && { statePreview: null }),
+      ...(s.focusedProp && !selection.includes(s.focusedProp.instanceId) && { focusedProp: null }),
+    })),
   setHovered: (hoveredId) => set({ hoveredId }),
   setEditingText: (editingTextId) => set({ editingTextId }),
+  setEditingProp: (editingProp) => set({ editingProp }),
+  focusProp: (instanceId, propName) => set((s) => ({ focusedProp: { instanceId, propName, seq: (s.focusedProp?.seq ?? 0) + 1 } })),
   setSpaceHeld: (spaceHeld) => set({ spaceHeld }),
   setNotice: (notice) => set({ notice }),
   setConnection: (connection) => set({ connection }),

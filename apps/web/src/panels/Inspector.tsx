@@ -9,6 +9,7 @@ import {
   STYLE_PROPS,
   TEXT_ROLES,
   compileTokensCSS,
+  componentPropSpecs,
   flattenTokens,
   getStyleMeta,
   legacyColorRole,
@@ -29,6 +30,7 @@ import {
 } from '@weft/core';
 import { artboardHeight } from '../canvas/elements';
 import { displaySrc, imageAttributes, imageFiles } from '../editor/assets';
+import { canCreateComponent, createComponent, enclosingComponentOf, sceneLookup, suggestPropName } from '../editor/components';
 import { doc, history, recordHugHeight, run, scene, updateArtboardFrame, useNode } from '../editor/editor';
 import { useDocFonts, useDocTokens, useFlatTokens } from '../editor/fonts';
 import { exportArtboard } from '../editor/files';
@@ -36,6 +38,7 @@ import { DocumentColors } from './DocumentColors';
 import { useEditor } from '../editor/store';
 import { zoomToFit } from '../editor/viewport';
 import { AlignSection } from './AlignSection';
+import { InstancePropsSection, MainComponentSection, PropBindingsSection, TextPropBindRow } from './ComponentInspector';
 import { CommitInput, Row, Section } from './controls';
 import { DocumentType, textRoleLabel } from './DocumentType';
 import { DocumentTokens } from './DocumentTokens';
@@ -177,6 +180,9 @@ function NodeInspector({ id }: { id: string }) {
   const component = useNode(node?.instance?.component ?? '');
   if (!node) return null;
 
+  const compOwner = !node.instance ? enclosingComponentOf(id) : null;
+  const creatable = canCreateComponent(id);
+
   const setFrame = (key: keyof ArtboardFrame, value: string) => {
     const n = Number(value);
     if (Number.isFinite(n)) updateArtboardFrame(id, { [key]: n });
@@ -219,8 +225,24 @@ function NodeInspector({ id }: { id: string }) {
         )}
         {(node.type === 'text' || node.frame || textRoleForTag(node.tag)) && <TextStyleRow id={id} styles={node.styles} />}
         {node.type === 'frame' && <ThemeRow id={id} theme={node.theme} isArtboard={!!node.frame} />}
+        {creatable && (
+          <div className="gf-presets">
+            <button
+              type="button"
+              className="gf-input gf-preset"
+              data-testid="create-component-btn"
+              title="Make this layer a reusable component (⌥⌘K)"
+              onClick={() => createComponent(id)}
+            >
+              ◆ Create component
+            </button>
+          </div>
+        )}
         <p className="gf-meta">{node.id}</p>
       </Section>
+
+      {node.instance && <InstancePropsSection node={node} />}
+      {node.component && <MainComponentSection node={node} />}
 
       {node.frame && (
         <Section title="Artboard">
@@ -299,10 +321,31 @@ function NodeInspector({ id }: { id: string }) {
             value={node.text ?? ''}
             onCommit={(text) => run(() => doc.updateNode(id, { text }))}
           />
+          {compOwner && <TextPropBindRow node={node} componentId={compOwner} />}
         </Section>
       )}
 
-      <StyleSection title="Styles" styles={node.styles} set={(prop, v) => run(() => doc.updateNode(id, { styles: { [prop]: v } }))} />
+      {compOwner && <PropBindingsSection node={node} componentId={compOwner} />}
+
+      <StyleSection
+        title="Styles"
+        styles={node.styles}
+        boundStyles={node.bind?.styles}
+        onToggleBind={
+          compOwner
+            ? (prop) => {
+                if (node.bind?.styles?.[prop]) {
+                  run(() => doc.updateNode(id, { bind: { styles: { [prop]: null } } }));
+                } else {
+                  const existing = new Set(Object.keys(componentPropSpecs(compOwner, sceneLookup)));
+                  const propName = suggestPropName(prop, existing);
+                  run(() => doc.updateNode(id, { bind: { styles: { [prop]: propName } } }));
+                }
+              }
+            : undefined
+        }
+        set={(prop, v) => run(() => doc.updateNode(id, { styles: { [prop]: v } }))}
+      />
 
       {BREAKPOINTS.map((bp) => (
         <StyleSection
@@ -429,6 +472,8 @@ function StyleSection({
   state,
   before,
   initialFor,
+  boundStyles,
+  onToggleBind,
 }: {
   title: string;
   styles: Partial<Record<StyleProp, string>>;
@@ -439,6 +484,10 @@ function StyleSection({
   before?: ReactNode;
   /** Starting value for a newly added property (breakpoints start from the base style). */
   initialFor?: (prop: StyleProp) => string | undefined;
+  /** Style properties bound to component props on this layer. */
+  boundStyles?: Partial<Record<StyleProp, string>>;
+  /** When inside a component, toggles binding a style row directly to a prop. */
+  onToggleBind?: (prop: StyleProp) => void;
 }) {
   const tokens = useFlatTokens();
   const present = STYLE_PROPS.filter((p) => styles[p] !== undefined);
@@ -465,7 +514,14 @@ function StyleSection({
       <div {...(state ? { 'data-state': state } : { 'data-breakpoint': breakpoint ?? 'base' })}>
         {present.length === 0 && <p className="gf-empty">{breakpoint || state ? 'No overrides' : 'No styles'}</p>}
         {present.map((prop) => (
-          <StyleRow key={prop} prop={prop} value={styles[prop]!} set={(v) => set(prop, v)} />
+          <StyleRow
+            key={prop}
+            prop={prop}
+            value={styles[prop]!}
+            boundProp={boundStyles?.[prop]}
+            onToggleBind={onToggleBind ? () => onToggleBind(prop) : undefined}
+            set={(v) => set(prop, v)}
+          />
         ))}
       </div>
     </Section>
@@ -502,7 +558,19 @@ function ColorTokenHint({ value }: { value: string }) {
   );
 }
 
-function StyleRow({ prop, value, set }: { prop: StyleProp; value: string; set: (v: string | null) => void }) {
+function StyleRow({
+  prop,
+  value,
+  boundProp,
+  onToggleBind,
+  set,
+}: {
+  prop: StyleProp;
+  value: string;
+  boundProp?: string;
+  onToggleBind?: () => void;
+  set: (v: string | null) => void;
+}) {
   const meta = getStyleMeta(prop);
   const bound = value.includes('var(--');
   const [picking, setPicking] = useState<'font' | 'token' | null>(null);
@@ -511,7 +579,7 @@ function StyleRow({ prop, value, set }: { prop: StyleProp; value: string; set: (
   const tokenTitle = bound ? 'Bound to a design token. Choose another' : 'Raw value, not bound to a token. Choose a token';
   const row = (
     <>
-    <div className="gf-style-row" data-style-prop={prop}>
+    <div className={`gf-style-row${onToggleBind ? ' has-bind' : ''}`} data-style-prop={prop}>
       <span className="gf-row-label" title={prop}>{styleLabel(prop)}</span>
       {meta.group === 'fill' || meta.tokenGroups?.includes('color') ? (
         meta.tokenGroups ? (
@@ -559,10 +627,27 @@ function StyleRow({ prop, value, set }: { prop: StyleProp; value: string; set: (
           Aa
         </button>
       )}
+      {onToggleBind && (
+        <button
+          type="button"
+          className={`gf-icon-btn gf-bind-toggle${boundProp ? ' is-bound' : ''}`}
+          aria-label={boundProp ? `Unbind ${prop} prop` : `Bind ${prop} to prop`}
+          aria-pressed={!!boundProp}
+          title={boundProp ? `Bound to prop "${boundProp}" (click to unbind)` : `Expose ${prop} as a component prop`}
+          onClick={onToggleBind}
+        >
+          ◆
+        </button>
+      )}
       <button className="gf-icon-btn" aria-label={`Remove ${prop}`} onClick={() => set(null)}>
         ×
       </button>
     </div>
+    {boundProp && (
+      <p className="gf-style-hint gf-style-bound-hint" title={`Instances can override ${prop} through prop "${boundProp}"`}>
+        ◆ {boundProp}
+      </p>
+    )}
     {meta.tokenGroups?.includes('color') && <ColorTokenHint value={value} />}
     </>
   );

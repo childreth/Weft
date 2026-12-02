@@ -1,4 +1,5 @@
 import type { Alignment, Axis } from '@weft/core';
+import { createComponent } from './components';
 import { doc, history, run, scene } from './editor';
 import { useEditor } from './store';
 import { zoomBy, zoomTo, zoomToFit, zoomToSelection } from './viewport';
@@ -48,6 +49,13 @@ function onKeyDown(e: KeyboardEvent) {
   if (mod && key === '0') return void (e.preventDefault(), zoomTo(1, state.selection));
   if (e.shiftKey && e.code === 'Digit1') return void (e.preventDefault(), zoomToFit());
   if (e.shiftKey && e.code === 'Digit2') return void (e.preventDefault(), zoomToSelection(state.selection));
+  if (mod && e.altKey && !e.shiftKey && e.code === 'KeyK') {
+    if (state.selection.length === 1) {
+      e.preventDefault();
+      createComponent(state.selection[0]!);
+    }
+    return;
+  }
   if (mod && key === 'd') {
     e.preventDefault();
     const copies = run(() => doc.transact(() => outermost(state.selection).map((id) => doc.duplicateNode(id))));

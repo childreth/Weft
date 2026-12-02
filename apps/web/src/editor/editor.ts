@@ -50,11 +50,12 @@ if (mode === 'ephemeral') {
 
 // Drop selection entries whose nodes no longer exist (undo, remote deletes).
 scene.subscribe(() => {
-  const { selection, select, hoveredId, setHovered, editingTextId, setEditingText } = useEditor.getState();
+  const { selection, select, hoveredId, setHovered, editingTextId, setEditingText, editingProp, setEditingProp } = useEditor.getState();
   const alive = selection.filter((id) => scene.nodes.has(id));
   if (alive.length !== selection.length) select(alive);
   if (hoveredId && !scene.nodes.has(hoveredId)) setHovered(null);
   if (editingTextId && !scene.nodes.has(editingTextId)) setEditingText(null);
+  if (editingProp && (!scene.nodes.has(editingProp.instanceId) || !scene.nodes.has(editingProp.sourceId))) setEditingProp(null);
 });
 
 /** True when the node or any ancestor is locked: it can't be picked or moved on the canvas. */

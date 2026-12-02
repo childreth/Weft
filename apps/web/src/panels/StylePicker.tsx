@@ -22,7 +22,17 @@ function rank(prop: StyleProp, query: string): number | null {
  * "+ Add" for a style section: a search box over the properties the layer
  * doesn't have yet, grouped by kind until you type, then best matches first.
  */
-export function StylePicker({ props, label, onPick }: { props: readonly StyleProp[]; label: string; onPick(prop: StyleProp): void }) {
+export function StylePicker({
+  props,
+  label,
+  buttonText = '+ Add',
+  onPick,
+}: {
+  props: readonly StyleProp[];
+  label: string;
+  buttonText?: string;
+  onPick(prop: StyleProp): void;
+}) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
@@ -67,7 +77,7 @@ export function StylePicker({ props, label, onPick }: { props: readonly StylePro
   return (
     <>
       <button ref={button} type="button" className="gf-tool gf-add-style" aria-label={label} aria-expanded={open} onClick={() => (open ? close() : setOpen(true))}>
-        + Add
+        {buttonText}
       </button>
       {open && (
         <div className="gf-style-picker" data-testid="style-picker">
