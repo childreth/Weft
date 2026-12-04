@@ -309,3 +309,97 @@ test('direct-edit props: double-click edits bound text inline, ⌘-click jumps t
   expect(await page.evaluate((id) => window.weft.doc.getNode(id)?.bind?.styles?.borderColor, ids.main)).toBe('borderColor');
   await page.screenshot({ path: 'test-results/m5-component-main.png' });
 });
+
+test('slots: mark slot frames, project editable instance children into default and named slots, switch slot in Inspector', async ({ page }) => {
+  await page.goto('/?ephemeral');
+  await page.waitForFunction(() => window.weft?.scene.nodes.size > 0);
+  await page.evaluate(() => window.weft.editor.getState().setCamera({ x: 40, y: -160, zoom: 0.58 }));
+
+  const ids = await page.evaluate(() => {
+    const { doc } = window.weft;
+    const root = doc.getChildren(null)[0]!.id;
+    const grid = doc.createNode({
+      type: 'frame',
+      name: 'Cards',
+      parentId: root,
+      styles: { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '16px', padding: '24px' },
+    });
+    const card = doc.createNode({
+      type: 'frame',
+      tag: 'article',
+      name: 'Panel',
+      parentId: grid,
+      component: true,
+      styles: { display: 'grid', gap: '12px', padding: '16px', backgroundColor: 'var(--color-surface-container)', borderRadius: 'var(--radius-md)' },
+    });
+    doc.createNode({ type: 'text', tag: 'h3', name: 'Heading', parentId: card, text: 'Panel title', bind: { text: 'title' } });
+    const body = doc.createNode({ type: 'frame', name: 'Body', parentId: card, styles: { display: 'grid', gap: '8px' } });
+    const fallbackBody = doc.createNode({ type: 'text', name: 'Fallback', parentId: body, text: 'Default body content' });
+    const actions = doc.createNode({ type: 'frame', tag: 'footer', name: 'Actions', parentId: card, styles: { display: 'flex', gap: '8px', justifyContent: 'flex-end' } });
+    const fallbackBtn = doc.createNode({ type: 'text', tag: 'button', name: 'OK', parentId: actions, text: 'OK' });
+    return { card, body, fallbackBody, actions, fallbackBtn };
+  });
+
+  // 1. Mark Body and Actions as slots from the Inspector.
+  await page.evaluate((id) => window.weft.editor.getState().select([id]), ids.body);
+  await page.getByTestId('make-slot-btn').click();
+  expect(await page.evaluate((id) => window.weft.doc.getNode(id)?.bind?.slot, ids.body)).toBe('children');
+
+  await page.evaluate((id) => window.weft.editor.getState().select([id]), ids.actions);
+  await page.getByTestId('make-slot-btn').click();
+  expect(await page.evaluate((id) => window.weft.doc.getNode(id)?.bind?.slot, ids.actions)).toBe('actions');
+
+  await page.evaluate((id) => window.weft.editor.getState().select([id]), ids.card);
+  await expect(page.getByTestId('component-prop-summary')).toContainText('⊞ children');
+  await expect(page.getByTestId('component-prop-summary')).toContainText('⊞ actions');
+
+  // 2. Insert an instance: shows both fallbacks initially.
+  await page.getByTestId('insert-instance-btn').click();
+  const instId = await page.evaluate(() => window.weft.editor.getState().selection[0]!);
+  await expect(page.getByTestId('instance-slots-info')).toContainText('children, actions');
+  const instEl = page.locator(`.gf-artboard-host [data-gf-id="${instId}"]`);
+  await expect(instEl.locator(`[data-gf-src="${ids.fallbackBody}"]`)).toHaveText('Default body content');
+  await expect(instEl.locator(`[data-gf-src="${ids.fallbackBtn}"]`)).toHaveText('OK');
+
+  // 3. Add a text child and a button child inside the instance.
+  const childIds = await page.evaluate((parentId) => {
+    const { doc } = window.weft;
+    doc.updateNode(parentId, { props: { title: 'Confirm delete' } });
+    const copy = doc.createNode({ type: 'text', name: 'Message', parentId, text: 'This cannot be undone.' });
+    const cta = doc.createNode({
+      type: 'text',
+      tag: 'button',
+      name: 'Delete button',
+      parentId,
+      text: 'Delete',
+      styles: { padding: '6px 12px', backgroundColor: 'var(--color-primary)', color: 'var(--color-on-primary)', borderRadius: '6px' },
+    });
+    return { copy, cta };
+  }, instId);
+
+  // Both start in the default `children` slot (inside Body); fallbackBody is replaced while fallbackBtn remains.
+  const bodySlot = instEl.locator(`[data-gf-src="${ids.body}"]`);
+  const actionsSlot = instEl.locator(`[data-gf-src="${ids.actions}"]`);
+  await expect(bodySlot.locator(`[data-gf-id="${childIds.copy}"]`)).toHaveText('This cannot be undone.');
+  await expect(bodySlot.locator(`[data-gf-id="${childIds.cta}"]`)).toHaveText('Delete');
+  await expect(instEl.locator(`[data-gf-src="${ids.fallbackBody}"]`)).toHaveCount(0);
+  await expect(actionsSlot.locator(`[data-gf-src="${ids.fallbackBtn}"]`)).toHaveCount(1);
+
+  // 4. Clicking a slotted child on the canvas selects THAT child directly (not the instance root).
+  await bodySlot.locator(`[data-gf-id="${childIds.cta}"]`).click();
+  expect(await page.evaluate(() => window.weft.editor.getState().selection)).toEqual([childIds.cta]);
+
+  // 5. Switch the button's target slot from `children` to `actions` in the Inspector!
+  await page.getByTestId('child-slot-select').selectOption('actions');
+  await expect(actionsSlot.locator(`[data-gf-id="${childIds.cta}"]`)).toHaveText('Delete');
+  await expect(actionsSlot.locator(`[data-gf-src="${ids.fallbackBtn}"]`)).toHaveCount(0);
+  await expect(bodySlot.locator(`[data-gf-id="${childIds.cta}"]`)).toHaveCount(0);
+
+  await page.screenshot({ path: 'test-results/m5-slots.png' });
+
+  // 6. Double-clicking a slotted text child edits it directly inline.
+  await bodySlot.locator(`[data-gf-id="${childIds.copy}"]`).dblclick();
+  await page.keyboard.type('Edited slotted text');
+  await page.keyboard.press('Enter');
+  await expect(bodySlot.locator(`[data-gf-id="${childIds.copy}"]`)).toHaveText('Edited slotted text');
+});

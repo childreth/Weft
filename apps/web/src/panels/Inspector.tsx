@@ -38,7 +38,7 @@ import { DocumentColors } from './DocumentColors';
 import { useEditor } from '../editor/store';
 import { zoomToFit } from '../editor/viewport';
 import { AlignSection } from './AlignSection';
-import { InstancePropsSection, MainComponentSection, PropBindingsSection, TextPropBindRow } from './ComponentInspector';
+import { ChildSlotRow, InstancePropsSection, MainComponentSection, PropBindingsSection, TextPropBindRow } from './ComponentInspector';
 import { CommitInput, Row, Section } from './controls';
 import { DocumentType, textRoleLabel } from './DocumentType';
 import { DocumentTokens } from './DocumentTokens';
@@ -225,6 +225,7 @@ function NodeInspector({ id }: { id: string }) {
         )}
         {(node.type === 'text' || node.frame || textRoleForTag(node.tag)) && <TextStyleRow id={id} styles={node.styles} />}
         {node.type === 'frame' && <ThemeRow id={id} theme={node.theme} isArtboard={!!node.frame} />}
+        <ChildSlotRow node={node} />
         {creatable && (
           <div className="gf-presets">
             <button

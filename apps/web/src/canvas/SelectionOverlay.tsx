@@ -115,11 +115,13 @@ export function SelectionOverlay({ containerRef, draft, drag }: Props) {
     const container = containerRef.current;
     if (!container) return;
     const c = container.getBoundingClientRect();
+    const ox = c.left - container.scrollLeft;
+    const oy = c.top - container.scrollTop;
     const measure = (id: string | null): Box | null => {
       const el = id ? nodeElements.get(id) : undefined;
       if (!el) return null;
       const r = el.getBoundingClientRect();
-      return { x: r.left - c.left, y: r.top - c.top, w: r.width, h: r.height };
+      return { x: r.left - ox, y: r.top - oy, w: r.width, h: r.height };
     };
     const selected = selection.map(measure).filter((b): b is Box => b !== null);
     const hover = hoveredId && !selection.includes(hoveredId) ? measure(hoveredId) : null;

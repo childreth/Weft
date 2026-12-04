@@ -1,5 +1,6 @@
 import { GridError, VOID_TAGS, readClipboard, type ClipboardPayload, type SceneTree } from '@weft/core';
 import { imageFiles, insertImages } from './assets';
+import { canHoldChildren } from './components';
 import { doc, history, run, scene } from './editor';
 import { isTyping, outermost } from './shortcuts';
 import { useEditor } from './store';
@@ -79,7 +80,7 @@ export function pasteTarget(copied: ReadonlySet<string> = new Set()): { parentId
   const { selection } = useEditor.getState();
   const node = scene.nodes.get(selection.at(-1) ?? '');
   if (!node) return { parentId: null, beforeId: null };
-  if (node.type === 'frame' && !VOID_TAGS.has(node.tag) && !node.instance && !copied.has(node.id)) return { parentId: node.id, beforeId: null };
+  if (canHoldChildren(node) && !copied.has(node.id)) return { parentId: node.id, beforeId: null };
   const siblings = scene.children(node.parentId);
   return { parentId: node.parentId, beforeId: siblings[siblings.indexOf(node.id) + 1] ?? null };
 }

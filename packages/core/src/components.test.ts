@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { GridDocument, GridError, compileBreakpointCSS, compileStateCSS, readClipboard, readWeftFile } from './document';
+import { History } from './history';
 import { componentProps, flattenTree } from './components';
 import { exportArtboardHTML } from './export';
 import type { SceneTree } from './schema';
@@ -740,5 +741,141 @@ describe('attribute props', () => {
 
     doc.updateNode(plan.id, { instance: null });
     expect(doc.getNode(plan.id)!.attributes).toEqual({ href: '#plan' });
+  });
+});
+
+describe('slots', () => {
+  function cardComponent(doc: GridDocument) {
+    const page = artboard(doc);
+    const card = doc.createNode({ type: 'frame', tag: 'article', parentId: page, name: 'Card', component: true, styles: { display: 'grid', gap: '12px' } });
+    const title = doc.createNode({ type: 'text', tag: 'h3', parentId: card, name: 'Title', text: 'Default', bind: { text: 'title' } });
+    const body = doc.createNode({ type: 'frame', tag: 'div', parentId: card, name: 'Body', bind: { slot: 'children' }, styles: { display: 'grid', gap: '8px' } });
+    const fallback = doc.createNode({ type: 'text', parentId: body, name: 'Fallback', text: 'Placeholder body' });
+    const actions = doc.createNode({ type: 'frame', tag: 'footer', parentId: card, name: 'Actions', bind: { slot: 'actions' }, styles: { display: 'flex', gap: '8px' } });
+    const fallbackBtn = doc.createNode({ type: 'text', tag: 'button', parentId: actions, name: 'Fallback CTA', text: 'Continue' });
+    return { page, card, title, body, fallback, actions, fallbackBtn };
+  }
+
+  it('projects instance children into default and named slots, falling back when empty, and exports real ids', () => {
+    const doc = new GridDocument();
+    const { page, card, body, fallback, actions, fallbackBtn } = cardComponent(doc);
+    expect(doc.getComponents()[0]).toMatchObject({ id: card, slots: ['children', 'actions'] });
+
+    const inst = doc.createNode({ type: 'frame', parentId: page, name: 'Card 1', instance: { component: card, props: { title: 'Custom' } } });
+    // Empty instance shows both fallback layers (with `source`).
+    const emptyTree = doc.getExpandedTree(inst);
+    expect(emptyTree.children[1]!.children[0]!.source).toBe(fallback);
+    expect(emptyTree.children[2]!.children[0]!.source).toBe(fallbackBtn);
+
+    // Adding a default-slot child replaces body's fallback while actions keeps its fallback.
+    const customText = doc.createNode({ type: 'text', parentId: inst, name: 'Custom body', text: 'Slotted copy' });
+    const withBody = doc.getExpandedTree(inst);
+    expect(withBody.children[1]!.source).toBe(body);
+    expect(withBody.children[1]!.children).toHaveLength(1);
+    expect(withBody.children[1]!.children[0]!.id).toBe(customText);
+    expect(withBody.children[1]!.children[0]!.source).toBeUndefined();
+    expect(withBody.children[2]!.children[0]!.source).toBe(fallbackBtn);
+
+    // Adding a named-slot child replaces actions' fallback.
+    const saveBtn = doc.createNode({ type: 'text', tag: 'button', parentId: inst, name: 'Save', text: 'Save', slot: 'actions' });
+    const withBoth = doc.getExpandedTree(inst);
+    expect(withBoth.children[2]!.source).toBe(actions);
+    expect(withBoth.children[2]!.children.map((c) => c.id)).toEqual([saveBtn]);
+    expect(withBoth.children[2]!.children[0]!.source).toBeUndefined();
+
+    // Exported HTML marks component chrome with data-gf-src and slotted children with data-gf-id.
+    const html = exportArtboardHTML(doc, page);
+    expect(html).toContain(`data-gf-id="${customText}"`);
+    expect(html).toContain(`data-gf-id="${saveBtn}"`);
+    expect(html).toContain('Slotted copy');
+  });
+
+  it('supports a slot directly on the component root (wrapper component)', () => {
+    const doc = new GridDocument();
+    const page = artboard(doc);
+    const box = doc.createNode({ type: 'frame', parentId: page, name: 'Box', component: true, bind: { slot: 'children' }, styles: { padding: '16px' } });
+    const fb = doc.createNode({ type: 'text', parentId: box, text: 'Empty box' });
+    const inst = doc.createNode({ type: 'frame', parentId: page, name: 'My box', instance: { component: box } });
+    expect(doc.getExpandedTree(inst).children[0]!.source).toBe(fb);
+
+    const inner = doc.createNode({ type: 'text', parentId: inst, text: 'Inside wrapper' });
+    const expanded = doc.getExpandedTree(inst);
+    expect(expanded.children.map((c) => c.id)).toEqual([inner]);
+    expect(expanded.children[0]!.source).toBeUndefined();
+  });
+
+  it('validates slot bindings, child slot names, duplicate slots, and cycle prevention', () => {
+    const doc = new GridDocument();
+    const { page, card, title } = cardComponent(doc);
+    expect(() => doc.updateNode(title, { bind: { slot: 'bad' } })).toThrow(/Only a container frame can be a slot/);
+    const img = doc.createNode({ type: 'frame', tag: 'img', parentId: card, attributes: { alt: 'x' } });
+    expect(() => doc.updateNode(img, { bind: { slot: 'media' } })).toThrow(/Only a container frame can be a slot/);
+    const extra = doc.createNode({ type: 'frame', parentId: card, name: 'Extra' });
+    expect(() => doc.updateNode(extra, { bind: { slot: 'children' } })).toThrow(/already has a slot named "children"/);
+
+    const inst = doc.createNode({ type: 'frame', parentId: page, name: 'Card 1', instance: { component: card } });
+    expect(() => doc.createNode({ type: 'text', parentId: inst, text: 'Bad', slot: 'missing' })).toThrow(/has no slot "missing".*children, actions/);
+
+    // Moving a slotted child out of the instance into a normal frame clears its slot name.
+    const btn = doc.createNode({ type: 'text', parentId: inst, text: 'Go', slot: 'actions' });
+    expect(doc.getNode(btn)!.slot).toBe('actions');
+    doc.moveNode(btn, page);
+    expect(doc.getNode(btn)!.slot).toBeUndefined();
+
+    // Cycle check: a component cannot indirectly contain itself through a slotted instance.
+    const wrapper = doc.createNode({ type: 'frame', parentId: page, name: 'Wrapper', component: true, bind: { slot: 'children' } });
+    const outer = doc.createNode({ type: 'frame', parentId: page, name: 'Outer', component: true });
+    const wrapperInst = doc.createNode({ type: 'frame', parentId: outer, name: 'Wrap in outer', instance: { component: wrapper } });
+    expect(() => doc.createNode({ type: 'frame', parentId: wrapperInst, name: 'Loop', instance: { component: outer } })).toThrow(/contain itself/);
+  });
+
+  it('detaches a slotted instance preserving real slotted child ids and undoes in one step', () => {
+    const doc = new GridDocument();
+    const history = new History(doc);
+    const { page, card } = cardComponent(doc);
+    const inst = doc.createNode({ type: 'frame', parentId: page, name: 'Card 1', instance: { component: card, props: { title: 'Hello' } } });
+    const bodyChild = doc.createNode({ type: 'text', parentId: inst, name: 'Copy', text: 'Real body' });
+    const actionChild = doc.createNode({ type: 'text', tag: 'button', parentId: inst, name: 'OK', text: 'OK', slot: 'actions' });
+
+    doc.updateNode(inst, { instance: null });
+    expect(doc.getNode(inst)!.instance).toBeUndefined();
+    const children = doc.getChildren(inst);
+    expect(children).toHaveLength(3); // Title, Body, Actions
+    // Slotted children kept their exact ids inside the detached slot containers, with `slot` cleared.
+    expect(doc.getChildren(children[1]!.id).map((n) => n.id)).toEqual([bodyChild]);
+    expect(doc.getChildren(children[2]!.id).map((n) => n.id)).toEqual([actionChild]);
+    expect(doc.getNode(actionChild)!.slot).toBeUndefined();
+
+    // Undo restores the instance and its slotted children cleanly.
+    history.undo();
+    expect(doc.getNode(inst)!.instance?.component).toBe(card);
+    expect(doc.getChildren(inst).map((n) => n.id)).toEqual([bodyChild, actionChild]);
+    expect(doc.getNode(actionChild)!.slot).toBe('actions');
+  });
+
+  it('preserves slots and slotted children across duplicate, copy/paste, and snapshots', () => {
+    const doc = new GridDocument();
+    const { page, card } = cardComponent(doc);
+    const inst = doc.createNode({ type: 'frame', parentId: page, name: 'Card 1', instance: { component: card } });
+    doc.createNode({ type: 'text', parentId: inst, name: 'Copy', text: 'Body copy' });
+    doc.createNode({ type: 'text', tag: 'button', parentId: inst, name: 'Act', text: 'Act', slot: 'actions' });
+
+    // Duplicating an instance keeps its slotted children and slot names.
+    const dup = doc.duplicateNode(inst);
+    const dupKids = doc.getChildren(dup);
+    expect(dupKids).toHaveLength(2);
+    expect(dupKids[0]!.text).toBe('Body copy');
+    expect(dupKids[1]!.slot).toBe('actions');
+
+    // Duplicating the main component creates an empty instance (shows fallbacks, not copied children).
+    const emptyInst = doc.duplicateNode(card);
+    expect(doc.getChildren(emptyInst)).toHaveLength(0);
+
+    // Snapshot round-trip keeps bind.slot and child slot.
+    const restored = new GridDocument();
+    restored.loadSnapshot(doc.toSnapshot());
+    expect(restored.getComponents()[0]!.slots).toEqual(['children', 'actions']);
+    const restoredKids = restored.getChildren(inst);
+    expect(restoredKids.map((k) => [k.text, k.slot])).toEqual([['Body copy', undefined], ['Act', 'actions']]);
   });
 });

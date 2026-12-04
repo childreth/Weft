@@ -1,7 +1,7 @@
 import { memo, useEffect, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from 'react';
 import { create } from 'zustand';
 import { VOID_TAGS, type SceneNode } from '@weft/core';
-import { goToComponent, insertInstance, useDocumentComponents } from '../editor/components';
+import { canHoldChildren, goToComponent, insertInstance, useDocumentComponents } from '../editor/components';
 import { doc, run, scene, useChildren, useNode } from '../editor/editor';
 import { useEditor } from '../editor/store';
 
@@ -18,7 +18,7 @@ const useLayerDrag = create<{ dragging: string[]; target: DropTarget | null }>()
 /** Last plainly clicked layer: the anchor for shift-click range selection. */
 let anchorId: string | null = null;
 
-const canContain = (node: SceneNode) => node.type === 'frame' && !VOID_TAGS.has(node.tag) && !node.instance;
+const canContain = (node: SceneNode) => canHoldChildren(node);
 
 /** Layer ids top to bottom as the panel shows them, skipping collapsed subtrees. */
 function visibleLayerIds(): string[] {
@@ -241,8 +241,27 @@ const LayerRow = memo(function LayerRow({ id, depth }: { id: string; depth: numb
         ) : (
           <span className="gf-layer-name">{label}</span>
         )}
-        <span className="gf-layer-tag" title={node.instance ? (component ? `Instance of ${component.name}` : 'Its component is missing') : undefined}>
-          {node.instance ? (component?.tag ?? '?') : node.tag}
+        <span
+          className="gf-layer-tag"
+          title={
+            node.instance
+              ? component
+                ? `Instance of ${component.name}`
+                : 'Its component is missing'
+              : node.bind?.slot
+                ? `Slot "${node.bind.slot}"`
+                : node.slot
+                  ? `Fills slot "${node.slot}"`
+                  : undefined
+          }
+        >
+          {node.instance
+            ? (component?.tag ?? '?')
+            : node.bind?.slot
+              ? `⊞ ${node.bind.slot}`
+              : node.slot
+                ? `→ ${node.slot}`
+                : node.tag}
         </span>
         <button
           className={`gf-layer-toggle${node.locked ? ' is-on' : ''}`}

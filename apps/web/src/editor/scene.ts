@@ -81,6 +81,8 @@ export class SceneStore {
   private artboardOverrideVersions = new Map<string, number>();
   private globalComponentVersion = 0;
   private componentVersions = new Map<string, number>();
+  private globalSlotVersion = 0;
+  private slotVersions = new Map<string, number>();
   private listeners = new Set<() => void>();
 
   constructor(private readonly doc: GridDocument) {
@@ -105,6 +107,11 @@ export class SceneStore {
   /** Bumps only when `componentId`'s subtree (or a component it nests) changes. */
   componentVersion(componentId: string): number {
     return Math.max(this.globalComponentVersion, this.componentVersions.get(componentId) ?? 0);
+  }
+
+  /** Bumps when any direct child of `instanceId` changes its target `slot`. */
+  slotVersion(instanceId: string): number {
+    return Math.max(this.globalSlotVersion, this.slotVersions.get(instanceId) ?? 0);
   }
 
   private refresh(changed: Set<string> | null): void {
@@ -139,6 +146,8 @@ export class SceneStore {
       this.artboardOverrideVersions.clear();
       this.globalComponentVersion = v;
       this.componentVersions.clear();
+      this.globalSlotVersion = v;
+      this.slotVersions.clear();
       for (const listener of this.listeners) listener();
       return;
     }
@@ -206,11 +215,16 @@ export class SceneStore {
 
     const dirtyComponents = new Set<string>();
     const dirtyOverrideArtboards = new Set<string>();
+    const dirtySlotInstances = new Set<string>();
     let globalOverridesDirty = false;
 
     for (const id of changed) {
       const prev = prevNodes.get(id);
       const curr = next.get(id);
+      if (prev?.slot !== curr?.slot) {
+        if (prev?.parentId) dirtySlotInstances.add(prev.parentId);
+        if (curr?.parentId) dirtySlotInstances.add(curr.parentId);
+      }
       const inCompPrev = collectComponents(prev, prevNodes, dirtyComponents);
       const inCompCurr = collectComponents(curr, next, dirtyComponents);
       if (overridesChanged(prev, curr)) {
@@ -249,6 +263,11 @@ export class SceneStore {
       for (const rootId of dirtyOverrideArtboards) this.artboardOverrideVersions.set(rootId, v);
     }
 
+    if (dirtySlotInstances.size > 0) {
+      const v = ++this.versionSeq;
+      for (const instId of dirtySlotInstances) this.slotVersions.set(instId, v);
+    }
+
     for (const listener of this.listeners) listener();
   }
 }
@@ -259,5 +278,6 @@ export function makeSceneHooks(scene: SceneStore) {
     useChildren: (parentId: string | null) => useSyncExternalStore(scene.subscribe, () => scene.children(parentId)),
     useOverrideVersion: (rootId: string) => useSyncExternalStore(scene.subscribe, () => scene.overrideVersion(rootId)),
     useComponentVersion: (componentId: string) => useSyncExternalStore(scene.subscribe, () => scene.componentVersion(componentId)),
+    useSlotVersion: (instanceId: string) => useSyncExternalStore(scene.subscribe, () => scene.slotVersion(instanceId)),
   };
 }

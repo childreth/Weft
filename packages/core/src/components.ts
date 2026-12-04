@@ -1,6 +1,7 @@
 import {
   BIND_FIELDS,
   UNBINDABLE_ATTRIBUTES,
+  VOID_TAGS,
   attributeNameIssue,
   attributeValueIssue,
   isStyleProp,
@@ -57,8 +58,13 @@ function propNameIssue(name: string): string | null {
   return fixed ? `${rule}. Use "${fixed}"` : `${rule} (label, iconName)`;
 }
 
+/** Why `name` can't be a slot name, or null. */
+export function slotNameIssue(name: string): string | null {
+  return propNameIssue(name);
+}
+
 /** Problems with a layer's bindings (or a change to them: null removes). */
-export function bindIssues(type: NodeType, bind: object): string[] {
+export function bindIssues(type: NodeType, bind: object, tag?: string): string[] {
   const issues: string[] = [];
   for (const [field, value] of Object.entries(bind) as Array<[string, unknown]>) {
     if (!(BIND_FIELDS as readonly string[]).includes(field)) {
@@ -70,6 +76,15 @@ export function bindIssues(type: NodeType, bind: object): string[] {
       if (typeof value !== 'string') issues.push('bind.text is a prop name');
       else {
         if (type !== 'text') issues.push('Only a text layer has text to bind to a prop');
+        const bad = propNameIssue(value);
+        if (bad) issues.push(bad);
+      }
+      continue;
+    }
+    if (field === 'slot') {
+      if (typeof value !== 'string') issues.push('bind.slot is a slot name (e.g. "children")');
+      else {
+        if (type !== 'frame' || (tag !== undefined && VOID_TAGS.has(tag))) issues.push('Only a container frame can be a slot');
         const bad = propNameIssue(value);
         if (bad) issues.push(bad);
       }
@@ -190,6 +205,34 @@ export function componentAttributeProps(componentId: string, scene: SceneLookup)
 }
 
 /**
+ * The named slots a component declares (`bind.slot` on its container frames),
+ * in document order. Instances of the component can hold children for these slots.
+ */
+export function componentSlots(componentId: string, scene: SceneLookup): string[] {
+  const slots: string[] = [];
+  const seen = new Set<string>();
+  const visit = (id: string) => {
+    if (seen.has(id)) return;
+    seen.add(id);
+    const node = scene.node(id);
+    if (!node) return;
+    const slot = node.bind?.slot;
+    if (slot !== undefined && node.type === 'frame' && !VOID_TAGS.has(node.tag) && !slots.includes(slot)) {
+      slots.push(slot);
+    }
+    // An instance inside a component keeps its own slots internal unless re-exposed.
+    if (!node.instance) scene.children(id).forEach(visit);
+  };
+  visit(componentId);
+  return slots;
+}
+
+/** Default slot for children that omit `slot`: `"children"` if declared, else the first slot. */
+export function defaultSlotName(slots: readonly string[]): string | undefined {
+  return slots.includes('children') ? 'children' : slots[0];
+}
+
+/**
  * An attribute as a prop's value: '' when it's off. A boolean attribute that's
  * on (stored as `open: ""`) reads as its own name, which HTML takes to mean the
  * same (`open="open"`), so it isn't mistaken for off.
@@ -217,7 +260,7 @@ export function reachesComponent(from: string, target: string, scene: SceneLooku
   const visit = (id: string): boolean => {
     const node = scene.node(id);
     if (!node) return false;
-    if (node.instance) return reachesComponent(node.instance.component, target, scene, seen);
+    if (node.instance && reachesComponent(node.instance.component, target, scene, seen)) return true;
     return scene.children(id).some(visit);
   };
   return scene.children(from).some(visit);
@@ -275,11 +318,48 @@ function build(instance: SceneNode, scene: SceneLookup, path: readonly string[],
   if (!ref || !component?.component || path.includes(component.id) || path.length >= MAX_INSTANCE_DEPTH) return null;
   const inside = [...path, component.id];
 
+  // Instance children fill the component's declared slots, keeping their own ids (no `source`) so they stay editable.
+  const slots = componentSlots(component.id, scene);
+  const defaultSlot = defaultSlotName(slots);
+  const slotted = new Map<string, SceneTree[]>();
+  const expandSlotted = (node: SceneNode): SceneTree => {
+    const { parentId: _parent, index: _index, ...rest } = node;
+    if (node.instance) return build(node, scene, inside, node.id) ?? { ...rest, children: [] };
+    return {
+      ...rest,
+      children: scene.children(node.id).flatMap((cid) => {
+        const child = scene.node(cid);
+        return child ? [expandSlotted(child)] : [];
+      }),
+    };
+  };
+  if (defaultSlot !== undefined) {
+    for (const childId of scene.children(instance.id)) {
+      const child = scene.node(childId);
+      if (!child) continue;
+      const target = child.slot && slots.includes(child.slot) ? child.slot : defaultSlot;
+      const bucket = slotted.get(target) ?? [];
+      bucket.push(expandSlotted(child));
+      slotted.set(target, bucket);
+    }
+  }
+  const usedSlots = new Set<string>();
+  const childrenOrSlot = (compNode: SceneNode): SceneTree[] => {
+    if (compNode.type === 'text' || VOID_TAGS.has(compNode.tag)) return [];
+    const slotName = compNode.bind?.slot;
+    if (slotName !== undefined && !usedSlots.has(slotName)) {
+      usedSlots.add(slotName);
+      const provided = slotted.get(slotName);
+      if (provided && provided.length > 0) return provided;
+    }
+    return childrenOf(compNode.id);
+  };
+
   const derive = (node: SceneNode): SceneTree | null => {
     // Unique among this instance's layers: a component layer is drawn once per instance.
     const derivedId = `${id}/${node.id}`;
     if (node.instance) return build(node, scene, inside, derivedId, node.id);
-    const { parentId: _parent, index: _index, component: _component, bind: _bind, ...rest } = node;
+    const { parentId: _parent, index: _index, component: _component, bind: _bind, slot: _slot, ...rest } = node;
     return {
       ...rest,
       id: derivedId,
@@ -287,7 +367,7 @@ function build(instance: SceneNode, scene: SceneLookup, path: readonly string[],
       ...(node.type === 'text' && { text: boundText(node, ref.props) }),
       styles: { ...node.styles, ...boundStyles(node, ref.props) },
       attributes: boundAttributes(node, ref.props),
-      children: childrenOf(node.id),
+      children: childrenOrSlot(node),
     };
   };
   const childrenOf = (parentId: string): SceneTree[] =>
@@ -316,8 +396,9 @@ function build(instance: SceneNode, scene: SceneLookup, path: readonly string[],
     // Hiding or locking the component doesn't hide or lock what uses it.
     ...(instance.hidden && { hidden: true }),
     ...(instance.locked && { locked: true }),
+    ...(instance.slot !== undefined && { slot: instance.slot }),
     instance: ref,
-    children: component.type === 'text' ? [] : childrenOf(component.id),
+    children: childrenOrSlot(component),
   };
 }
 
@@ -489,6 +570,8 @@ export function cleanBindings(raw: object | null | undefined): NodeBindings | un
   const out: NodeBindings = {};
   const text = bind?.text;
   if (typeof text === 'string' && PROP_NAME.test(text)) out.text = text;
+  const slot = bind?.slot;
+  if (typeof slot === 'string' && PROP_NAME.test(slot)) out.slot = slot;
   const styles = bind?.styles;
   if (styles && typeof styles === 'object' && !Array.isArray(styles)) {
     const kept = Object.entries(styles as Record<string, unknown>).filter((entry): entry is [StyleProp, string] => isStyleProp(entry[0]) && typeof entry[1] === 'string' && PROP_NAME.test(entry[1]));
@@ -509,6 +592,8 @@ export function mergeBindings(current: NodeBindings | undefined, patch: NodeBind
   const next: Record<string, unknown> = { ...current };
   if (patch.text === null) delete next.text;
   else if (patch.text !== undefined) next.text = patch.text;
+  if (patch.slot === null) delete next.slot;
+  else if (patch.slot !== undefined) next.slot = patch.slot;
   for (const field of ['styles', 'attributes'] as const) {
     const change = patch[field];
     if (change === null) delete next[field];

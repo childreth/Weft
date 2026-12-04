@@ -152,8 +152,9 @@ interface NodeSpec {
   frame?: Partial<ArtboardFrame>;
   theme?: string;
   component?: boolean;
-  bind?: { text?: string; styles?: Record<string, string>; attributes?: Record<string, string> };
+  bind?: { text?: string; styles?: Record<string, string>; attributes?: Record<string, string>; slot?: string };
   instance?: { component: string; props?: Record<string, string> };
+  slot?: string;
   adopt?: string[];
   children?: NodeSpec[];
 }
@@ -225,17 +226,19 @@ const nodeSpec: z.ZodType<NodeSpecInput> = z.lazy(() =>
       text: z.string().optional(),
       styles: z.record(z.string(), z.string()).optional(),
       attributes: z.record(z.string(), z.string()).optional(),
+      slot: z.string().optional(),
     })
       .optional()
       .describe(
-        'Inside a component: {"text": "buttonLabel"} lets each instance set this text layer\'s text through its prop "buttonLabel"; {"styles": {"height": "barHeight"}} lets it set a style property through a prop the same way, and {"attributes": {"aria-current": "current"}} an attribute. Prop names are camelCase',
+        'Inside a component: {"text": "buttonLabel"} exposes text as a prop; {"styles": {"height": "barHeight"}} exposes a style; {"attributes": {"aria-current": "current"}} an attribute; {"slot": "children"} marks a container frame as a slot instances can fill with children. Names are camelCase',
       ),
     instance: strictObject({
       component: z.string().describe("The component's id, or its name"),
       props: z.record(z.string(), z.string()).optional().describe("Values for its props (a style prop takes a CSS value; an attribute prop set to \"\" leaves the attribute off); one left out shows the component's own"),
     })
       .optional()
-      .describe("Makes this node an instance: it draws that component's layers and follows its changes. No tag, text or children; styles apply to its root (width, gridColumn, alignSelf)"),
+      .describe("Makes this node an instance: it draws that component's layers and follows its changes. Children fill the component's declared slots (bind.slot); styles apply to its root (width, gridColumn, alignSelf)"),
+    slot: z.string().optional().describe('On a direct child of an instance: which named slot of the component it fills (omitted = default slot)'),
     key: z
       .string()
       .optional()
@@ -289,6 +292,7 @@ const componentFields = (tree: SceneTree): Record<string, unknown> => ({
   ...(tree.component && { component: true }),
   ...(tree.bind && { bind: tree.bind }),
   ...(tree.instance && { instance: tree.instance }),
+  ...(tree.slot && { slot: tree.slot }),
 });
 
 /** The components a subtree contains or places as instances, and those they place in turn. */
@@ -528,7 +532,6 @@ function adoptIssues(room: Room, nodes: readonly NodeSpec[], places: ReadonlyArr
   const visit = (spec: NodeSpec, at: string) => {
     if (spec.adopt?.length) {
       if (spec.type !== 'frame') issues.push(`${at}.adopt: only a frame can hold other layers`);
-      if (spec.instance) issues.push(`${at}.adopt: an instance's layers come from its component, so it can't adopt any`);
       spec.adopt.forEach((id, i) => {
         const where = `${at}.adopt[${i}]`;
         const node = room.doc.getNode(id);
@@ -661,6 +664,7 @@ function createTree(
       component: spec.component,
       bind: spec.bind,
       instance,
+      slot: spec.slot,
       parentId,
       beforeId,
     },
@@ -974,12 +978,14 @@ export function createMcpServer(
                 text: z.string().nullable().optional(),
                 styles: z.record(z.string(), z.string().nullable()).nullable().optional(),
                 attributes: z.record(z.string(), z.string().nullable()).nullable().optional(),
+                slot: z.string().nullable().optional(),
               })
                 .nullable()
                 .optional()
                 .describe(
-                  'Inside a component: {"text": "buttonLabel"} exposes this text layer\'s text as the prop "buttonLabel"; {"styles": {"height": "barHeight"}} exposes a style property as a prop, {"attributes": {"aria-current": "current"}} an attribute (both merged by key). Prop names are camelCase; null removes a binding, or all of them',
+                  'Inside a component: {"text": "buttonLabel"} exposes text as a prop; {"styles": {"height": "barHeight"}} exposes a style; {"attributes": {"aria-current": "current"}} an attribute; {"slot": "children"} marks a container frame as a slot instances can fill. Prop names are camelCase; null removes a binding, or all of them',
                 ),
+              slot: z.string().nullable().optional().describe('On a direct child of an instance: which named slot it fills; null resets to the default slot'),
               props: z
                 .record(z.string(), z.string().nullable())
                 .optional()

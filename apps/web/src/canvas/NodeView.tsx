@@ -1,7 +1,7 @@
 import { createElement, memo, useLayoutEffect, useMemo, useRef, type CSSProperties, type ReactElement } from 'react';
 import { VOID_TAGS, instanceTree, type SceneLookup, type SceneNode, type SceneTree } from '@weft/core';
 import { displaySrc } from '../editor/assets';
-import { doc, history, run, scene, useChildren, useComponentVersion, useNode } from '../editor/editor';
+import { doc, history, run, scene, useChildren, useComponentVersion, useNode, useSlotVersion } from '../editor/editor';
 import { useEditor, type EditingProp } from '../editor/store';
 import { holdsSelection, isRevealable, reactAttributes } from './behaviors';
 import { nodeElements } from './elements';
@@ -158,6 +158,8 @@ const sceneLookup: SceneLookup = { node: (id) => scene.nodes.get(id), children: 
  * component layer it comes from.
  */
 function drawnLayer(layer: SceneTree, editingProp: EditingProp | null): ReactElement {
+  // Real child projected into a component slot: render as a full interactive NodeView with its own id.
+  if (layer.source === undefined) return <NodeView key={layer.id} id={layer.id} />;
   const props: Record<string, unknown> = {
     ...reactAttributes(layer.attributes),
     key: layer.id,
@@ -206,11 +208,12 @@ function drawnLayer(layer: SceneTree, editingProp: EditingProp | null): ReactEle
  * An instance: its component's layers, worked out from the scene only when
  * this instance or its component's subtree changes, under the instance's own element.
  */
-function InstanceView({ node, props }: { node: SceneNode; props: Record<string, unknown> }) {
+function InstanceView({ node, childIds, props }: { node: SceneNode; childIds: readonly string[]; props: Record<string, unknown> }) {
   const componentVersion = useComponentVersion(node.instance!.component);
+  const slotVersion = useSlotVersion(node.id);
   const editingProp = useEditor((s) => (s.editingProp?.instanceId === node.id ? s.editingProp : null));
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const tree = useMemo(() => instanceTree(node, sceneLookup), [node, componentVersion]);
+  const tree = useMemo(() => instanceTree(node, sceneLookup), [node, componentVersion, childIds, slotVersion]);
   // Its component is gone: an empty frame that can still be selected and fixed.
   if (!tree) return createElement('div', { ...props, 'data-gf-missing': '' });
   const own: Record<string, unknown> = { ...props, ...reactAttributes(tree.attributes), style: toStyle(tree, false) };
@@ -272,7 +275,7 @@ export const NodeView = memo(function NodeView({ id, isRoot = false }: { id: str
   }
   // The canvas handles drags itself; a dragged image would start the browser's own.
   if (node.tag === 'img') props.draggable = false;
-  if (node.instance) return <InstanceView node={node} props={props} />;
+  if (node.instance) return <InstanceView node={node} childIds={childIds} props={props} />;
 
   if (node.type === 'text') {
     // A textarea's text is its starting value; it's edited in the Inspector.
