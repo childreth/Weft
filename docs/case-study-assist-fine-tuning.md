@@ -4,6 +4,8 @@ Weft is a design canvas where the canvas is the browser's own DOM and CSS. Its A
 
 **Result so far:** on a frozen set of 60 layout breakages, the base Qwen3-4B fixes 28. Fine-tuned on the same data, Qwen3-4B fixes 45, and the newer Qwen 3.5 4B goes from 25 untrained to 50 (49 on a rerun) in Round 1 and **53 (56 on a rerun)** in Round 2—surpassing the ~85% of the 27B teacher they learn from—while also scoring **27 / 30** on text styling, hairline grids and undo, at a median 3.8 s per fix. The biggest single gain came from training on *fewer*, cleaner examples; a second runtime, a newer student, and a wider Round 2 dataset each added another jump.
 
+**Try it:** the Round 2b student is on Ollama as [`thepickledegg/weft-fix-qwen35-r2b`](https://ollama.com/thepickledegg/weft-fix-qwen35-r2b): `ollama pull thepickledegg/weft-fix-qwen35-r2b && ollama cp thepickledegg/weft-fix-qwen35-r2b weft-fix-qwen35-r2b`, then pick it in Assist.
+
 ## The approach
 
 The method is **distillation through synthetic data, filtered by measurement**:

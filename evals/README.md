@@ -128,7 +128,7 @@ npx tsx ../../evals/traces/export.mts --dir ../../.weft-data/traces/generated --
 
 ## Trained models
 
-Only the current student stays in Ollama: **`weft-fix-qwen35-r2b`** (Round 2b, 53 / 60 on seed 777, 56 on rerun; 27 / 30 on seed 778). The earlier students were moved off the internal drive to save space (8.4 GB each) and are on the external drive at `/Volumes/Reese External (old)/Model-Backup/`, each as a GGUF plus a Modelfile:
+Only the current student stays in Ollama: **`weft-fix-qwen35-r2b`** (Round 2b, 53 / 60 on seed 777, 56 on rerun; 27 / 30 on seed 778). It's published as [`thepickledegg/weft-fix-qwen35-r2b`](https://ollama.com/thepickledegg/weft-fix-qwen35-r2b); after pulling it, `ollama cp` it to a `weft-` name so Assist uses the small profile. The earlier students were moved off the internal drive to save space (8.4 GB each) and are on the external drive at `/Volumes/Reese External (old)/Model-Backup/`, each as a GGUF plus a Modelfile:
 
 | Folder | Model | Score (seed 777) |
 |---|---|---|
