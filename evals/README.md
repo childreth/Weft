@@ -125,3 +125,21 @@ npx tsx ../../evals/traces/export.mts --dir ../../.weft-data/traces/generated --
   ```
 - `--seed` repeats a set of runs; `--only no-gap,one-column` picks breakages; `--docs` picks documents (default: every one in `.weft-data`). Nothing touches the originals: the copies live in a temp folder served by a second Weft server.
 
+
+## Trained models
+
+Only the current student stays in Ollama: **`weft-fix-qwen35-r2b`** (Round 2b, 53 / 60 on seed 777, 56 on rerun; 27 / 30 on seed 778). The earlier students were moved off the internal drive to save space (8.4 GB each) and are on the external drive at `/Volumes/Reese External (old)/Model-Backup/`, each as a GGUF plus a Modelfile:
+
+| Folder | Model | Score (seed 777) |
+|---|---|---|
+| `weft-fix-qwen35-fused/` | Round 1, Qwen 3.5 4B (the case study's 50 / 60 baseline) | 50 / 60 (49 rerun) |
+| `weft-fix-qwen35-r2/` | Round 2a, `--max-reads-per-tool 1`, 0.99 epochs (superseded) | 44 / 60 |
+| `weft-fix-qwen35-r2b-unsloth-export/` | Unsloth Studio's GGUF export of r2b (same file as the Ollama model) plus its vision projector | 53 / 60 |
+
+To score one again, recreate it from its folder (Ollama 0.40.18 or later reads Studio's Qwen 3.5 export as is):
+
+```sh
+cd "/Volumes/Reese External (old)/Model-Backup/weft-fix-qwen35-fused" && ollama create weft-fix-qwen35-fused -f Modelfile
+```
+
+`ollama rm` it again when done. Studio keeps its own checkpoints and exports in `~/.unsloth/studio/` (about 22 GB, including the Qwen3 4B run that scored 45 / 60).
