@@ -257,4 +257,69 @@ describe('live3d Three.js rendering', () => {
     // A real rendered 3D WebGL scene produces a rich PNG (far larger than a blank solid box).
     expect(png.length).toBeGreaterThan(15_000);
   }, 30_000);
+
+  it('renders a particle-only vertical rising <weft-3d> effect in get_screenshot', async () => {
+    const particleScene = {
+      parts: [],
+      particles: [
+        {
+          name: 'Rising magic sparkles',
+          count: 120,
+          axis: 'y',
+          from: -1.2,
+          to: 1.5,
+          innerRadius: 0.04,
+          outerRadius: 0.25,
+          endOuterRadius: 0.85,
+          speed: 0.8,
+          swirl: 1.6,
+          size: 0.28,
+          color: '#f5d0fe',
+          endColor: '#7c3aed',
+          opacity: 0.95,
+        },
+      ],
+    };
+    const created = (await client.callTool({
+      name: 'create_nodes',
+      arguments: {
+        doc: 'live3d-particles',
+        nodes: [
+          {
+            type: 'frame',
+            tag: 'main',
+            name: 'Magic Particles Board',
+            frame: { x: 0, y: 0, width: 320, height: 320, heightMode: 'fixed' },
+            styles: { backgroundColor: '#0b0e14', position: 'relative' },
+            children: [
+              {
+                type: 'frame',
+                tag: 'weft-3d',
+                name: 'Rising Sparkles',
+                styles: { width: '100%', height: '100%', pointerEvents: 'none' },
+                attributes: {
+                  alt: 'Animated rising violet magic sparkles',
+                  'data-animate': 'true',
+                  'data-scene': JSON.stringify(particleScene),
+                  'camera-orbit': '0deg 85deg 4.2',
+                },
+              },
+            ],
+          },
+        ],
+      },
+    })) as { isError?: boolean; content: Array<{ type: string; text?: string }> };
+    expect(created.isError).not.toBe(true);
+    const boardId = JSON.parse(created.content[0]!.text!).created[0].id as string;
+
+    const shot = (await client.callTool({
+      name: 'get_screenshot',
+      arguments: { doc: 'live3d-particles', id: boardId },
+    })) as { isError?: boolean; content: Array<{ type: string; data?: string }> };
+    expect(shot.isError).not.toBe(true);
+    const png = Buffer.from(shot.content.find((c) => c.type === 'image')!.data!, 'base64');
+    if (process.env.SAVE_PARTICLES_SHOT) writeFileSync(process.env.SAVE_PARTICLES_SHOT, png);
+    expect(png.subarray(1, 4).toString()).toBe('PNG');
+    expect(png.length).toBeGreaterThan(2_500);
+  }, 30_000);
 });

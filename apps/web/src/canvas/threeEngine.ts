@@ -53,8 +53,14 @@ function buildParticleStream(stream: ParticleStream3D, hostEl: HTMLElement | nul
   const colors = new Float32Array(count * 3);
   const seeds = new Float32Array(count * 3); // [phase, radialFrac, baseAngle]
 
+  const axis = stream.axis ?? 'x';
+  const from = stream.from ?? stream.fromX ?? 0;
+  const to = stream.to ?? stream.toX ?? 1;
+  const [ox, oy, oz] = stream.origin ?? [0, 0, 0];
+  const endOuter = stream.endOuterRadius ?? stream.outerRadius;
+
   // Deterministic pseudo-random distribution so screenshots & reloads look consistent.
-  let s = (count * 7919 + Math.round(stream.fromX * 100) * 101) >>> 0;
+  let s = (count * 7919 + Math.round(from * 100) * 101 + (axis.charCodeAt(0) * 31)) >>> 0;
   const rand = () => {
     s = (s * 1664525 + 1013904223) >>> 0;
     return s / 0xffffffff;
@@ -87,7 +93,7 @@ function buildParticleStream(stream: ParticleStream3D, hostEl: HTMLElement | nul
   const points = new THREE.Points(geom, mat);
   if (stream.name) points.name = stream.name;
 
-  const span = stream.toX - stream.fromX || 1;
+  const span = to - from || 1;
   const swirl = stream.swirl ?? 0;
 
   const update = (elapsedSec: number) => {
@@ -98,10 +104,15 @@ function buildParticleStream(stream: ParticleStream3D, hostEl: HTMLElement | nul
       const rFrac = seeds[i * 3 + 1]!;
       const baseAngle = seeds[i * 3 + 2]!;
       const t = (((phase + (elapsedSec * stream.speed) / Math.abs(span)) % 1) + 1) % 1;
-      const x = stream.fromX + t * span;
-      const r = stream.innerRadius + rFrac * (stream.outerRadius - stream.innerRadius);
+      const along = from + t * span;
+      const outer = stream.outerRadius + (endOuter - stream.outerRadius) * t;
+      const r = stream.innerRadius + rFrac * (outer - stream.innerRadius);
       const angle = baseAngle + t * span * swirl;
-      posAttr.setXYZ(i, x, Math.cos(angle) * r, Math.sin(angle) * r);
+      const c = Math.cos(angle) * r;
+      const sn = Math.sin(angle) * r;
+      if (axis === 'y') posAttr.setXYZ(i, ox + c, oy + along, oz + sn);
+      else if (axis === 'z') posAttr.setXYZ(i, ox + c, oy + sn, oz + along);
+      else posAttr.setXYZ(i, ox + along, oy + c, oz + sn);
 
       // Smooth fade-in at entry and fade-out at exit of each streamline.
       const fade = Math.sin(t * Math.PI);
@@ -465,7 +476,7 @@ export async function buildWeft3DScene(hostEl: HTMLElement, src?: string, sceneJ
   const exploders: ExplodeTarget[] = [];
   const particleRunners: ParticleRunner[] = [];
   if (spec) {
-    for (const part of spec.parts) {
+    for (const part of spec.parts ?? []) {
       scene.add(buildPart(part, hostEl, clipPlanes, spinners, exploders));
     }
     for (const stream of spec.particles ?? []) {

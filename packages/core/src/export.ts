@@ -1,4 +1,5 @@
 import { compileBreakpointCSS, compileStateCSS, GridError, type GridDocument } from './document';
+import { TILT_CSS, TILT_EXPORT_SCRIPT } from './behaviors';
 import { ARTBOARD_RESET_CSS } from './defaults';
 import { VOID_TAGS, type SceneTree } from './schema';
 import { flattenTree } from './components';
@@ -80,7 +81,10 @@ export function exportArtboardHTML(doc: GridDocument, artboardId: string, option
   const fontLink = fontCSS ? `\n<link rel="stylesheet" href="${escapeAttr(fontCSS)}">` : '';
   const subtree = flattenTree(tree);
   const has3D = subtree.some((n) => n.tag === 'weft-3d');
+  const hasTilt = subtree.some((n) => n.attributes['data-tilt'] !== undefined);
+  const rootTilt = tree.attributes['data-tilt'] !== undefined;
   const runtimeScript = has3D && options.runtimeUrl ? `\n<script type="module" src="${escapeAttr(options.runtimeUrl)}"></script>` : '';
+  const tiltScript = hasTilt ? `\n<script>${TILT_EXPORT_SCRIPT}</script>` : '';
   // Only the themes this artboard uses; each one declares every token.
   const set = doc.tokenSet(options.tokens);
   const used = new Set(subtree.flatMap((n) => n.theme ?? []));
@@ -90,7 +94,8 @@ export function exportArtboardHTML(doc: GridDocument, artboardId: string, option
     'html, body { margin: 0; }',
     ARTBOARD_RESET_CSS.trim(),
     has3D ? 'weft-3d { display: block; position: relative; }' : '',
-    `.weft-artboard { width: ${width}px; height: ${height}; overflow: hidden; }`,
+    hasTilt ? TILT_CSS : '',
+    `.weft-artboard { width: ${width}px; height: ${height}; overflow: ${rootTilt ? 'visible' : 'hidden'}; }`,
     compileBreakpointCSS(subtree),
     compileStateCSS(subtree),
   ]
@@ -107,7 +112,7 @@ ${css}
 </style>
 </head>
 <body>
-<div class="weft-artboard">${renderNode(tree, true, options.assetUrl ?? ((name) => `assets/${name}`))}</div>${runtimeScript}
+<div class="weft-artboard">${renderNode(tree, true, options.assetUrl ?? ((name) => `assets/${name}`))}</div>${runtimeScript}${tiltScript}
 </body>
 </html>
 `;
