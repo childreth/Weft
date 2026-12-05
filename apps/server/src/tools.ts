@@ -1612,18 +1612,19 @@ export function createMcpServer(
     {
       title: 'Screenshot an artboard or node',
       description:
-        'Renders an artboard (or one node within it) to a PNG exactly as the browser lays it out, plus the boxes of its children (x, y, width, height relative to the image, and overflows when content is clipped or spills well past its box). Works with no editor open. Pass width to render the artboard at another width (390 mobile, 768 tablet) and check its breakpoints. Use it after each section you build, and to compare with a reference image.',
+        'Renders an artboard (or one node within it) to a PNG exactly as the browser lays it out, plus the boxes of its children (x, y, width, height relative to the image, and overflows when content is clipped or spills well past its box). Works with no editor open. Pass width to render the artboard at another width (390 mobile, 768 tablet) and check its breakpoints. Pass grid: true to overlay a 10% coordinate grid (left/top %) on the PNG when placing graphics on a specific spot of an image. Use it after each section you build, and to compare with a reference image.',
       inputSchema: {
         doc: docParam,
         id: z.string().optional().describe('Artboard or node id; defaults to the first artboard'),
         width: z.coerce.number().int().min(200).max(3840).optional().describe("Render width in CSS px; defaults to the artboard's width"),
         depth: z.coerce.number().int().min(0).max(6).default(2).describe('Levels of child boxes to report'),
         image: z.boolean().default(true).describe('false returns only the boxes (sizes and overflow flags), far smaller than the PNG'),
+        grid: z.boolean().default(false).describe('Overlay a 10% left/top coordinate grid on the PNG to place elements over an image (never modifies the document)'),
         model: modelParam,
       },
       annotations: { readOnlyHint: true },
     },
-    async ({ doc, id, width, depth, image, model }) => {
+    async ({ doc, id, width, depth, image, grid, model }) => {
       try {
         const { room, agent } = open(doc, model);
         const targetId = id ?? room.doc.getChildren(null)[0]?.id;
@@ -1638,6 +1639,7 @@ export function createMcpServer(
           resource: renderResource(room, services),
           target: targetId === artboard.id ? undefined : targetId,
           depth,
+          grid: image && grid,
         });
         const names = new Map(room.doc.getNodes().map((n) => [n.id, n.name]));
         const summary = {

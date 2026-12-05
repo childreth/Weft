@@ -112,6 +112,11 @@ describe('MCP tools', () => {
     expect(info(node).boxes[0]).toMatchObject({ id: features.id, x: 0, y: 0 });
     expect(info(node).boxes.every((b: { depth: number }) => b.depth <= 1)).toBe(true);
 
+    const withGrid = (await client.callTool({ name: 'get_screenshot', arguments: { doc: 'shot', id: features.id, depth: 1, grid: true } })) as Shot;
+    expect(png(withGrid).subarray(1, 4).toString()).toBe('PNG');
+    expect(png(withGrid).equals(png(node))).toBe(false);
+    expect(info(withGrid).boxes).toEqual(info(node).boxes);
+
     const boxesOnly = (await client.callTool({ name: 'get_screenshot', arguments: { doc: 'shot', id: features.id, image: false } })) as Shot;
     expect(boxesOnly.content.map((c) => c.type)).toEqual(['text']);
     expect(info(boxesOnly).boxes[0]).toMatchObject({ id: features.id });

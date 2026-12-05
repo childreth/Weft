@@ -10,6 +10,7 @@ import { AgentRoster, type AgentIdentity } from './agents';
 import { Assistant, SESSION_ID, THINK_CHOICES, ollamaUrlFrom, type AssistEvent, type ChatRequest, type ThinkChoice } from './assist';
 import { MAX_SPOKEN_CHARS, Speech } from './speech';
 import { RemoteAccess } from './remote';
+import { McpLog, clientNameFromInit } from './mcp-log';
 import { TraceLog } from './traces';
 import { PROFILE_NAMES, type ProfileName } from './profiles';
 import { AssetError, AssetStore } from './assets';
@@ -34,6 +35,10 @@ export interface GridServerOptions {
   imageAddressAllowed?: (address: string) => boolean;
   /** Folder to write Assist turns to as training data (`traces.ts`); left out, nothing is written. */
   traceDir?: string;
+  /** Folder to write external `/mcp` call logs to (`mcp-log.ts`); left out, nothing is written. */
+  mcpLogDir?: string;
+  /** Also print a 1-line summary of each `/mcp` call to stdout when `mcpLogDir` is set. */
+  mcpLogConsole?: boolean;
 }
 
 export interface GridServer {
@@ -44,6 +49,8 @@ export interface GridServer {
   remote: RemoteAccess;
   /** Set when Assist turns are being written down. */
   traces?: TraceLog;
+  /** Set when external `/mcp` calls are being logged. */
+  mcpLog?: McpLog;
   close(): Promise<void>;
 }
 
@@ -60,6 +67,8 @@ interface AgentSession {
   identity: AgentIdentity;
   /** '' for local clients, else the remote agent's id: a session is only usable with the token that opened it. */
   owner: string;
+  /** Client name reported during MCP `initialize` (e.g. Unsloth, Claude Code), for logs. */
+  client?: string;
   lastSeen: number;
 }
 
@@ -135,6 +144,7 @@ export async function startGridServer(options: GridServerOptions = {}): Promise<
   };
   const sessions = new Map<string, AgentSession>();
   const traces = options.traceDir ? new TraceLog(options.traceDir) : undefined;
+  const mcpLog = options.mcpLogDir ? new McpLog(options.mcpLogDir, options.mcpLogConsole) : undefined;
   const assistant = new Assistant(rooms, roster, options.ollamaUrl ?? ollamaUrlFrom(process.env.OLLAMA_HOST), services, traces);
   const speech = new Speech(assistant.ollamaUrl);
   // Clients that skip sessions share one identity per owner.
@@ -181,23 +191,27 @@ export async function startGridServer(options: GridServerOptions = {}): Promise<
     if (existing) {
       existing.lastSeen = Date.now();
       const body = req.method === 'POST' ? await readJson(req) : undefined;
+      if (mcpLog && body) mcpLog.observe(res, body, { session: existing.transport.sessionId, client: existing.client, agent: existing.identity.label });
       return existing.transport.handleRequest(req, res, body);
     }
     if (req.method !== 'POST') {
       return json(res, 405, { jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed' }, id: null });
     }
     const body = await readJson(req);
+    const ua = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined;
 
     if (isInitializeRequest(body)) {
       const identity = agent ? roster.named(agent.name) : roster.next();
+      const client = clientNameFromInit(body) ?? ua;
       const mcp = createMcpServer(rooms, identity, services);
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: () => randomUUID(),
         enableJsonResponse: true,
-        onsessioninitialized: (id) => void sessions.set(id, { transport, mcp, identity, owner, lastSeen: Date.now() }),
+        onsessioninitialized: (id) => void sessions.set(id, { transport, mcp, identity, owner, client, lastSeen: Date.now() }),
       });
       transport.onclose = () => transport.sessionId && endSession(transport.sessionId);
       await mcp.connect(transport);
+      if (mcpLog) mcpLog.observe(res, body, { session: () => transport.sessionId, client, agent: identity.label });
       return transport.handleRequest(req, res, body);
     }
 
@@ -211,6 +225,7 @@ export async function startGridServer(options: GridServerOptions = {}): Promise<
       void mcp.close();
     });
     await mcp.connect(transport);
+    if (mcpLog) mcpLog.observe(res, body, { client: ua, agent: identity.label });
     await transport.handleRequest(req, res, body);
   }
 
@@ -446,6 +461,7 @@ export async function startGridServer(options: GridServerOptions = {}): Promise<
     rooms,
     remote,
     traces,
+    mcpLog,
     close: async () => {
       clearInterval(sweep);
       assistant.close();
