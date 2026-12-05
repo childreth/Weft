@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { invokerAction, invokerIssues, linkedArtboard } from './behaviors';
+import { invokerAction, invokerIssues, linkedArtboard, parseTilt } from './behaviors';
 import { GridDocument } from './document';
 import { exportArtboardHTML } from './export';
 import { ARTBOARD_RESET_CSS } from './defaults';
@@ -60,5 +60,39 @@ describe('native behaviors', () => {
     // A popover styled display:flex still hides until it's open.
     expect(ARTBOARD_RESET_CSS).toContain('[popover]:not(:popover-open):not([data-gf-open]), dialog:not([open]):not([data-gf-open]) { display: none !important; }');
     expect(html).toContain(':not(:popover-open)');
+    expect(html).not.toContain('--weft-tilt-rx');
+  });
+
+  it('parses data-tilt attributes and exports tilt CSS + script only when used', () => {
+    expect(parseTilt({})).toBeNull();
+    expect(parseTilt({ 'data-tilt': 'false' })).toBeNull();
+    expect(parseTilt({ 'data-tilt': '' })).toEqual({ maxDeg: 12, glare: 0, scale: 1, perspective: '900px' });
+    expect(parseTilt({ 'data-tilt': '18deg', 'data-tilt-glare': '', 'data-tilt-scale': '1.04', 'data-tilt-perspective': '750' })).toEqual({
+      maxDeg: 18,
+      glare: 0.25,
+      scale: 1.04,
+      perspective: '750px',
+    });
+    expect(parseTilt({ 'data-tilt': '99', 'data-tilt-glare': '0.4', 'data-tilt-scale': '2' })).toEqual({
+      maxDeg: 35,
+      glare: 0.4,
+      scale: 1.25,
+      perspective: '900px',
+    });
+
+    const doc = new GridDocument();
+    const card = doc.createNode({
+      type: 'frame',
+      tag: 'article',
+      name: 'Hero card',
+      frame: { x: 0, y: 0, width: 340, height: 440 },
+      attributes: { 'data-tilt': '14', 'data-tilt-glare': '0.3' },
+      styles: { perspective: '900px', transformStyle: 'preserve-3d', backfaceVisibility: 'hidden' },
+    });
+    const html = exportArtboardHTML(doc, card);
+    expect(html).toContain('data-tilt="14"');
+    expect(html).toContain('--weft-tilt-rx');
+    expect(html).toContain('<script>(function(){');
+    expect(html).toContain('overflow: visible;');
   });
 });

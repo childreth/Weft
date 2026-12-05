@@ -85,3 +85,83 @@ test('interact mode: the artboard works like a page, links pan to another artboa
   expect(page.url()).not.toContain('#welcome');
   expect(await selection(page)).toEqual([link]);
 });
+
+test('3D hover card tilt follows pointer position in interact mode and resets on leave', async ({ page }) => {
+  await page.goto('/?ephemeral');
+  await page.waitForFunction(() => window.weft?.scene.nodes.size > 0);
+  const cardId = await page.evaluate(() => {
+    const { doc, editor } = window.weft;
+    for (const a of doc.getChildren(null)) doc.deleteNodes([a.id]);
+    const card = doc.createNode({
+      type: 'frame',
+      tag: 'article',
+      name: 'Mage hero card',
+      theme: 'dark',
+      frame: { x: 0, y: 0, width: 340, height: 440, heightMode: 'fixed' },
+      attributes: { 'data-tilt': '16', 'data-tilt-glare': '0.32', 'data-tilt-scale': '1.03' },
+      styles: {
+        display: 'flex',
+        flexDirection: 'column',
+        justifyContent: 'space-between',
+        padding: '24px',
+        borderRadius: '20px',
+        backgroundImage: 'linear-gradient(155deg, #1e1b4b 0%, #312e81 48%, #0f172a 100%)',
+        color: '#f8fafc',
+        border: '1px solid rgba(196, 181, 253, 0.35)',
+        boxShadow: '0 20px 44px rgba(0, 0, 0, 0.45)',
+        overflow: 'hidden',
+      },
+    });
+    doc.createNode({
+      type: 'text',
+      tag: 'span',
+      parentId: card,
+      text: 'ARCANE MAGE · LVL 5',
+      styles: { fontSize: '11px', letterSpacing: '0.12em', color: '#c4b5fd', fontWeight: '700' },
+    });
+    doc.createNode({
+      type: 'text',
+      tag: 'h2',
+      parentId: card,
+      text: 'Aeliana Moonwhisper',
+      styles: { fontSize: '28px', lineHeight: '1.15', margin: '0', color: '#ffffff' },
+    });
+    doc.createNode({
+      type: 'text',
+      tag: 'p',
+      parentId: card,
+      text: 'Hover anywhere over the card to tilt in 3D with cursor-tracked glare.',
+      styles: { fontSize: '14px', lineHeight: '1.5', color: '#cbd5e1', margin: '0' },
+    });
+    editor.getState().setCamera({ x: 260, y: 120, zoom: 1 });
+    editor.getState().setInteracting(card, true);
+    return card;
+  });
+  await nextFrames(page);
+
+  const cardEl = shadow(page, cardId, `[data-gf-id="${cardId}"]`);
+  const box = (await cardEl.boundingBox())!;
+  expect(box).toBeTruthy();
+
+  // Move pointer near the top-right corner of the card -> positive rotateX and positive rotateY.
+  await page.mouse.move(box.x + box.width * 0.85, box.y + box.height * 0.15);
+  await page.waitForTimeout(120);
+
+  const state = await cardEl.evaluate((el) => ({
+    tilting: el.hasAttribute('data-gf-tilting'),
+    rx: el.style.getPropertyValue('--weft-tilt-rx'),
+    ry: el.style.getPropertyValue('--weft-tilt-ry'),
+    transform: getComputedStyle(el).transform,
+  }));
+  expect(state.tilting).toBe(true);
+  expect(parseFloat(state.rx)).toBeGreaterThan(5);
+  expect(parseFloat(state.ry)).toBeGreaterThan(5);
+  expect(state.transform).toContain('matrix3d');
+
+  await page.screenshot({ path: 'test-results/m5-card-tilt.png' });
+
+  // Move pointer outside the card -> tilts smoothly back to flat.
+  await page.mouse.move(box.x - 80, box.y - 80);
+  await nextFrames(page);
+  await expect(cardEl).not.toHaveAttribute('data-gf-tilting');
+});

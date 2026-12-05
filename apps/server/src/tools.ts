@@ -79,6 +79,8 @@ Model:
 - States: "states" holds per-node style overrides for hover, focus (keyboard focus, :focus-visible) and active (pressed), e.g. {"hover": {"backgroundColor": "var(--color-primary-container)"}}, with transition in styles ("background-color 150ms ease"). Give links, buttons and inputs a hover and a focus state.
 - Components: when the same thing repeats (cards, list rows, buttons, nav items), build it once and reuse it. Mark the layer {"component": true} and, on each text layer inside whose text differs per use, {"bind": {"text": "planName"}} (a prop name is camelCase; an icon's name is text too). Create the others as {"instance": {"component": "<its name or id>", "props": {"planName": "…"}}}. An instance draws the component's layers and follows every change to them, so you restyle all of them by editing the component. Nothing inside an instance can be edited: set its props, style its root (width, gridColumn, alignSelf), or detach it into ordinary layers with update_nodes {"instance": null}. When instances differ by a style too (a chart bar's height, the active tab's color), bind it the same way: {"bind": {"styles": {"height": "barHeight"}}} on the layer, then "barHeight": "53px" in an instance's props; anything else inside comes from the component. An attribute that only some instances have works the same way: {"bind": {"attributes": {"aria-current": "current"}}}, then "current": "page" on the active one and "current": "" (off) on the rest; otherwise every instance gets the component's (all four tabs would say they're the current page). get_canvas lists the components with their props, and which of them set styles (styleProps) or attributes (attributeProps). A copy of a component is an instance of it. To reuse what a design already repeats, don't rebuild it: mark one of the look-alike layers as the component and bind its text, then turn the others into instances where they stand with update_nodes {"id": "<layer>", "instance": {"component": "<name or id>"}}; each one's own text, and its values for bound styles and attributes, fill the props. Bind the styles and attributes that differ before converting, or they're reported (changedLayers, addedAttributes) and lost.
 - Native behavior, no scripts: details/summary for disclosure (same "name" attribute = only one open); a popover (any frame with attributes {"popover": ""} and an "id", opened by a button with {"popovertarget": "<id>"}); a dialog (tag dialog with an "id", opened by a button with {"commandfor": "<id>", "command": "show-modal"}, closed by one with "command": "close"); select with option children; textarea (its text is the starting value). Boolean attributes take "" (open, disabled, required). The user tries them with the artboard's Interact toggle; you try them with test_flow.
+- Live 3D & animated particles: a <weft-3d> frame renders a live Three.js viewport from a declarative JSON "data-scene" attribute (plus required "alt" and optional "camera-orbit"). It supports live 60fps animation when attribute "data-animate": "true" is set: animated glowing particle streams in data-scene.particles ([{count, axis: "x"|"y"|"z", from, to, origin?: [x,y,z], innerRadius, outerRadius, endOuterRadius?, speed, swirl?, size?, color, endColor?, opacity?}]), spinning parts (spin: {axis, speed}), and autoRotate. Particle-only overlays over an image can use {"parts": [], "particles": [...]}, "data-animate": "true", and pointerEvents: "none" inside a position: relative wrapper (call get_screenshot with grid: true to aim coordinates on the image).
+- 3D hover card tilt: add attributes {"data-tilt": "12", "data-tilt-glare": "0.25", "data-tilt-scale": "1.03"} (optional "data-tilt-perspective": "900px") to any card or artboard for live pointer-position 3D tilt + specular glare in Interact mode and Export HTML (inner layers can float in 3D with transform: "translateZ(24px)" when the tilted container doesn't clip with overflow: hidden).
 
 - Responsive comparison: duplicate_node with frame {"width": 390} (or 768) clones an artboard at mobile (or tablet) width beside the original, so both layouts show side by side.
 - Building a whole page or screen in one create_nodes call: send it flat, not as one deep tree. Give a node a "key" and list what goes inside it after it, each with "parent": that key: {"nodes": [{"key": "page", "tag": "main", "frame": {"width": 390}}, {"key": "hero", "parent": "page", "tag": "section"}, {"parent": "hero", "tag": "h1", "text": "…"}]}. Children can still be nested as "children" where a branch is small.
@@ -152,8 +154,9 @@ interface NodeSpec {
   frame?: Partial<ArtboardFrame>;
   theme?: string;
   component?: boolean;
-  bind?: { text?: string; styles?: Record<string, string>; attributes?: Record<string, string> };
+  bind?: { text?: string; styles?: Record<string, string>; attributes?: Record<string, string>; slot?: string };
   instance?: { component: string; props?: Record<string, string> };
+  slot?: string;
   adopt?: string[];
   children?: NodeSpec[];
 }
@@ -225,17 +228,19 @@ const nodeSpec: z.ZodType<NodeSpecInput> = z.lazy(() =>
       text: z.string().optional(),
       styles: z.record(z.string(), z.string()).optional(),
       attributes: z.record(z.string(), z.string()).optional(),
+      slot: z.string().optional(),
     })
       .optional()
       .describe(
-        'Inside a component: {"text": "buttonLabel"} lets each instance set this text layer\'s text through its prop "buttonLabel"; {"styles": {"height": "barHeight"}} lets it set a style property through a prop the same way, and {"attributes": {"aria-current": "current"}} an attribute. Prop names are camelCase',
+        'Inside a component: {"text": "buttonLabel"} exposes text as a prop; {"styles": {"height": "barHeight"}} exposes a style; {"attributes": {"aria-current": "current"}} an attribute; {"slot": "children"} marks a container frame as a slot instances can fill with children. Names are camelCase',
       ),
     instance: strictObject({
       component: z.string().describe("The component's id, or its name"),
       props: z.record(z.string(), z.string()).optional().describe("Values for its props (a style prop takes a CSS value; an attribute prop set to \"\" leaves the attribute off); one left out shows the component's own"),
     })
       .optional()
-      .describe("Makes this node an instance: it draws that component's layers and follows its changes. No tag, text or children; styles apply to its root (width, gridColumn, alignSelf)"),
+      .describe("Makes this node an instance: it draws that component's layers and follows its changes. Children fill the component's declared slots (bind.slot); styles apply to its root (width, gridColumn, alignSelf)"),
+    slot: z.string().optional().describe('On a direct child of an instance: which named slot of the component it fills (omitted = default slot)'),
     key: z
       .string()
       .optional()
@@ -289,6 +294,7 @@ const componentFields = (tree: SceneTree): Record<string, unknown> => ({
   ...(tree.component && { component: true }),
   ...(tree.bind && { bind: tree.bind }),
   ...(tree.instance && { instance: tree.instance }),
+  ...(tree.slot && { slot: tree.slot }),
 });
 
 /** The components a subtree contains or places as instances, and those they place in turn. */
@@ -528,7 +534,6 @@ function adoptIssues(room: Room, nodes: readonly NodeSpec[], places: ReadonlyArr
   const visit = (spec: NodeSpec, at: string) => {
     if (spec.adopt?.length) {
       if (spec.type !== 'frame') issues.push(`${at}.adopt: only a frame can hold other layers`);
-      if (spec.instance) issues.push(`${at}.adopt: an instance's layers come from its component, so it can't adopt any`);
       spec.adopt.forEach((id, i) => {
         const where = `${at}.adopt[${i}]`;
         const node = room.doc.getNode(id);
@@ -661,6 +666,7 @@ function createTree(
       component: spec.component,
       bind: spec.bind,
       instance,
+      slot: spec.slot,
       parentId,
       beforeId,
     },
@@ -974,12 +980,14 @@ export function createMcpServer(
                 text: z.string().nullable().optional(),
                 styles: z.record(z.string(), z.string().nullable()).nullable().optional(),
                 attributes: z.record(z.string(), z.string().nullable()).nullable().optional(),
+                slot: z.string().nullable().optional(),
               })
                 .nullable()
                 .optional()
                 .describe(
-                  'Inside a component: {"text": "buttonLabel"} exposes this text layer\'s text as the prop "buttonLabel"; {"styles": {"height": "barHeight"}} exposes a style property as a prop, {"attributes": {"aria-current": "current"}} an attribute (both merged by key). Prop names are camelCase; null removes a binding, or all of them',
+                  'Inside a component: {"text": "buttonLabel"} exposes text as a prop; {"styles": {"height": "barHeight"}} exposes a style; {"attributes": {"aria-current": "current"}} an attribute; {"slot": "children"} marks a container frame as a slot instances can fill. Prop names are camelCase; null removes a binding, or all of them',
                 ),
+              slot: z.string().nullable().optional().describe('On a direct child of an instance: which named slot it fills; null resets to the default slot'),
               props: z
                 .record(z.string(), z.string().nullable())
                 .optional()
@@ -1606,18 +1614,19 @@ export function createMcpServer(
     {
       title: 'Screenshot an artboard or node',
       description:
-        'Renders an artboard (or one node within it) to a PNG exactly as the browser lays it out, plus the boxes of its children (x, y, width, height relative to the image, and overflows when content is clipped or spills well past its box). Works with no editor open. Pass width to render the artboard at another width (390 mobile, 768 tablet) and check its breakpoints. Use it after each section you build, and to compare with a reference image.',
+        'Renders an artboard (or one node within it) to a PNG exactly as the browser lays it out, plus the boxes of its children (x, y, width, height relative to the image, and overflows when content is clipped or spills well past its box). Works with no editor open. Pass width to render the artboard at another width (390 mobile, 768 tablet) and check its breakpoints. Pass grid: true to overlay a 10% coordinate grid (left/top %) on the PNG when placing graphics on a specific spot of an image. Use it after each section you build, and to compare with a reference image.',
       inputSchema: {
         doc: docParam,
         id: z.string().optional().describe('Artboard or node id; defaults to the first artboard'),
         width: z.coerce.number().int().min(200).max(3840).optional().describe("Render width in CSS px; defaults to the artboard's width"),
         depth: z.coerce.number().int().min(0).max(6).default(2).describe('Levels of child boxes to report'),
         image: z.boolean().default(true).describe('false returns only the boxes (sizes and overflow flags), far smaller than the PNG'),
+        grid: z.boolean().default(false).describe('Overlay a 10% left/top coordinate grid on the PNG to place elements over an image (never modifies the document)'),
         model: modelParam,
       },
       annotations: { readOnlyHint: true },
     },
-    async ({ doc, id, width, depth, image, model }) => {
+    async ({ doc, id, width, depth, image, grid, model }) => {
       try {
         const { room, agent } = open(doc, model);
         const targetId = id ?? room.doc.getChildren(null)[0]?.id;
@@ -1632,6 +1641,7 @@ export function createMcpServer(
           resource: renderResource(room, services),
           target: targetId === artboard.id ? undefined : targetId,
           depth,
+          grid: image && grid,
         });
         const names = new Map(room.doc.getNodes().map((n) => [n.id, n.name]));
         const summary = {

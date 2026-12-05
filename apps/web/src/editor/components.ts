@@ -3,6 +3,7 @@ import {
   PROP_NAME,
   VOID_TAGS,
   componentPropSpecs,
+  componentSlots,
   enclosingComponent,
   type SceneLookup,
   type SceneNode,
@@ -26,6 +27,13 @@ function hasDescendantComponent(id: string): boolean {
     stack.push(...scene.children(cur));
   }
   return false;
+}
+
+/** True when `node` can hold child layers (a non-void frame, or an instance whose component declares at least one slot). */
+export function canHoldChildren(node: SceneNode | undefined): boolean {
+  if (!node || node.type !== 'frame' || VOID_TAGS.has(node.tag)) return false;
+  if (!node.instance) return true;
+  return componentSlots(node.instance.component, sceneLookup).length > 0;
 }
 
 /** True when `id` can be marked as a main component without violating core rules. */
@@ -86,7 +94,7 @@ export function insertInstance(componentId: string): string | undefined {
 
   if (selected && !isLocked(selected.id)) {
     const insideSameComp = enclosingComponent(selected.id, sceneLookup) === componentId;
-    const isContainer = selected.type === 'frame' && !VOID_TAGS.has(selected.tag) && !selected.instance;
+    const isContainer = canHoldChildren(selected);
     if (isContainer && !insideSameComp && !selected.component) {
       parentId = selected.id;
       beforeId = null;

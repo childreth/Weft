@@ -17,6 +17,7 @@ import {
   componentPropSpecs,
   componentProps,
   componentAttributeProps,
+  componentSlots,
   componentStyleProps,
   enclosingComponent,
   expandTree,
@@ -25,6 +26,7 @@ import {
   mergeBindings,
   propIssues,
   reachesComponent,
+  slotNameIssue,
   type InstanceMatch,
   type SceneLookup,
 } from './components';
@@ -94,10 +96,12 @@ export interface CreateNodeInput {
   theme?: string;
   /** Marks the new layer as a main component. */
   component?: boolean;
-  /** Which of its fields take a prop of the component it's in: `{ text: 'label' }`. */
+  /** Which of its fields take a prop of the component it's in: `{ text: 'label', slot: 'children' }`. */
   bind?: NodeBindings;
   /** Makes the new frame an instance of a component; props left out show the component's own values. */
   instance?: { component: string; props?: Record<string, string> };
+  /** On a direct child of an instance: which named slot of the component it fills (omitted = default slot). */
+  slot?: string;
 }
 
 export interface NodePatch {
@@ -127,6 +131,8 @@ export interface NodePatch {
    * A component turns an ordinary layer into an instance of it, in place (`convertToInstance`).
    */
   instance?: null | { component: string; props?: Readonly<Record<string, string>> };
+  /** On a direct child of an instance: which named slot it fills; null resets to the default slot. */
+  slot?: string | null;
 }
 
 export interface Snapshot {
@@ -217,6 +223,7 @@ function checkLayerShapes(nodes: readonly unknown[], where: string, maxNodes: nu
       !text(n.text) ||
       !text(n.tag) ||
       !text(n.theme) ||
+      !text(n.slot) ||
       !record(n.styles) ||
       !record(n.attributes) ||
       !record(n.breakpoints) ||
@@ -404,6 +411,8 @@ export function readNode(y: YNode): SceneNode {
   if (typeof component === 'string') {
     node.instance = { component, props: ((y.get('props') as Y.Map<string> | undefined)?.toJSON() as Record<string, string> | undefined) ?? {} };
   }
+  const slot = y.get('slot');
+  if (typeof slot === 'string') node.slot = slot;
   return node;
 }
 
@@ -575,6 +584,7 @@ export interface TreeInput {
   component?: boolean;
   bind?: NodeBindingsPatch;
   instance?: unknown;
+  slot?: string | null;
   children?: readonly TreeInput[];
 }
 
@@ -596,11 +606,16 @@ export function treeIssues(nodes: readonly TreeInput[], path = 'nodes'): string[
     if (node.states) add(stateIssues(node.states));
     if (node.attributes) add(attributeIssues(node.attributes, tag));
     add([altIssue(tag, node.attributes ?? {}) ?? []].flat());
-    if (node.bind) add(bindIssues(node.type, node.bind));
+    if (node.bind) add(bindIssues(node.type, node.bind, tag));
+    if (typeof node.slot === 'string') {
+      const badSlot = slotNameIssue(node.slot);
+      if (badSlot) add([badSlot]);
+    }
     const children = node.children ?? [];
     if (node.instance) {
-      if (node.type !== 'frame' || children.length) add(['An instance has no text or children of its own: they come from its component, and what varies is set through props']);
+      if (node.type !== 'frame') add(['An instance is a frame: its text comes from its component, through props']);
       if (node.component) add(["A layer can't be both a component and an instance"]);
+      children.forEach((child, i) => visit(child, `${at}.children[${i}]`));
       return;
     }
     if (children.length && (node.type === 'text' || VOID_TAGS.has(tag))) {
@@ -1160,13 +1175,14 @@ export class GridDocument {
     return tree;
   }
 
-  /** The document's components, with their props and what each shows by default, and which props set styles or attributes. */
+  /** The document's components, with their props and what each shows by default, and which props set styles, attributes, or slots. */
   getComponents(): Array<{
     id: string;
     name: string;
     props: Record<string, string>;
     styleProps?: Record<string, StyleProp[]>;
     attributeProps?: Record<string, string[]>;
+    slots?: string[];
     instances: number;
   }> {
     const scene = this.scene();
@@ -1174,12 +1190,14 @@ export class GridDocument {
     return sortSiblings(nodes.filter((n) => n.component)).map((n) => {
       const styleProps = componentStyleProps(n.id, scene);
       const attributeProps = componentAttributeProps(n.id, scene);
+      const slots = componentSlots(n.id, scene);
       return {
         id: n.id,
         name: n.name,
         props: componentProps(n.id, scene),
         ...(Object.keys(styleProps).length && { styleProps }),
         ...(Object.keys(attributeProps).length && { attributeProps }),
+        ...(slots.length && { slots }),
         instances: nodes.filter((i) => i.instance?.component === n.id).length,
       };
     });
@@ -1213,6 +1231,18 @@ export class GridDocument {
         componentIssues.push(...(parentId === null ? ['An instance goes inside an artboard'] : this.instanceIssues(input.instance, parentId, scene)));
       } else componentIssues.push(...this.componentPlaceIssues(parentId, scene));
     }
+    const slotIssues: string[] = [];
+    if (input.slot !== undefined) {
+      const badSlot = slotNameIssue(input.slot);
+      if (badSlot) slotIssues.push(badSlot);
+      else slotIssues.push(...this.childSlotIssues(parentId, input.slot));
+    }
+    if (input.bind?.slot) {
+      const around = input.component ? null : enclosingComponent(parentId, this.scene());
+      if (around !== null && componentSlots(around, this.scene()).includes(input.bind.slot)) {
+        slotIssues.push(`Component already has a slot named "${input.bind.slot}"`);
+      }
+    }
     throwIssues([
       ...[tagIssue(input.type, tag) ?? []].flat(),
       ...(input.styles ? styleIssues(input.styles) : []),
@@ -1221,8 +1251,9 @@ export class GridDocument {
       ...(input.attributes ? attributeIssues(input.attributes, tag) : []),
       ...[altIssue(tag, input.attributes ?? {}) ?? []].flat(),
       ...(input.theme !== undefined ? [this.themeIssue(input.type, input.theme) ?? []].flat() : []),
-      ...(input.bind ? bindIssues(input.type, input.bind) : []),
+      ...(input.bind ? bindIssues(input.type, input.bind, tag) : []),
       ...componentIssues,
+      ...slotIssues,
     ]);
     const id = input.id ?? createId(input.type === 'text' ? 't' : 'f');
     if (this.nodes.has(id)) throw new GridError(`Node ${id} already exists`);
@@ -1252,6 +1283,7 @@ export class GridDocument {
       const bind = cleanBindings(input.bind);
       if (bind) y.set('bind', bind);
       if (input.instance) writeInstance(y, input.instance.component, input.instance.props ?? {});
+      if (input.slot !== undefined) y.set('slot', input.slot);
     }, origin);
     return id;
   }
@@ -1292,17 +1324,25 @@ export class GridDocument {
     }
     if (patch.text !== undefined && type !== 'text') throw new GridError('Only text nodes have text');
     if (patch.frame && y.get('parentId') !== null) throw new GridError('Only artboards have a canvas frame');
+    const nextTag = patch.tag ?? (y.get('tag') as string);
+    const slotPatchIssues: string[] = [];
+    if (typeof patch.slot === 'string') {
+      const badSlot = slotNameIssue(patch.slot);
+      if (badSlot) slotPatchIssues.push(badSlot);
+      else slotPatchIssues.push(...this.childSlotIssues((y.get('parentId') as string | null | undefined) ?? null, patch.slot));
+    }
     throwIssues([
       ...(patch.styles ? styleIssues(patch.styles) : []),
       ...(patch.breakpoints ? breakpointIssues(patch.breakpoints) : []),
       ...(patch.states ? stateIssues(patch.states) : []),
-      ...(patch.attributes ? attributeIssues(patch.attributes, patch.tag ?? (y.get('tag') as string)) : []),
+      ...(patch.attributes ? attributeIssues(patch.attributes, nextTag) : []),
       ...(patch.tag !== undefined || patch.attributes
-        ? [altIssue(patch.tag ?? (y.get('tag') as string), { ...(y.get('attributes') as Y.Map<string>).toJSON(), ...patch.attributes }) ?? []].flat()
+        ? [altIssue(nextTag, { ...(y.get('attributes') as Y.Map<string>).toJSON(), ...patch.attributes }) ?? []].flat()
         : []),
       ...(typeof patch.theme === 'string' ? [this.themeIssue(type, patch.theme) ?? []].flat() : []),
-      ...(patch.bind ? bindIssues(type, patch.bind) : []),
+      ...(patch.bind ? bindIssues(type, patch.bind, nextTag) : []),
       ...this.componentPatchIssues(id, y, patch),
+      ...slotPatchIssues,
     ]);
 
     this.transact(() => {
@@ -1314,6 +1354,8 @@ export class GridDocument {
         if (next) y.set('bind', next);
         else y.delete('bind');
       }
+      if (patch.slot === null) y.delete('slot');
+      else if (patch.slot !== undefined) y.set('slot', patch.slot);
       if (patch.props) {
         let props = y.get('props') as Y.Map<string> | undefined;
         if (!props) y.set('props', (props = new Y.Map<string>()));
@@ -1400,10 +1442,18 @@ export class GridDocument {
     const index = this.indexFor(parentId, beforeId, id);
     this.transact(() => {
       const wasRoot = y.get('parentId') === null;
+      const oldParent = (y.get('parentId') as string | null | undefined) ?? null;
       y.set('parentId', parentId);
       y.set('index', index);
       if (parentId === null && !wasRoot) y.set('frame', { ...DEFAULT_FRAME });
       if (parentId !== null && wasRoot) y.delete('frame');
+      if (oldParent !== parentId) {
+        const curSlot = y.get('slot');
+        if (typeof curSlot === 'string') {
+          const parentComp = parentId ? (this.nodes.get(parentId)?.get('instance') as string | undefined) : undefined;
+          if (!parentComp || !componentSlots(parentComp, this.scene()).includes(curSlot)) y.delete('slot');
+        }
+      }
     }, origin);
   }
 
@@ -1571,9 +1621,10 @@ export class GridDocument {
     // An instance carries what it draws, for a document that doesn't have its component.
     const scene = this.scene();
     const carry = (tree: SceneTree): SceneTree => {
-      if (!tree.instance) return { ...tree, children: tree.children.map(carry) };
+      const children = tree.children.map(carry);
+      if (!tree.instance) return { ...tree, children };
       const expanded = instanceTree(scene.node(tree.id)!, scene);
-      return expanded ? { ...tree, expanded } : tree;
+      return expanded ? { ...tree, children, expanded } : { ...tree, children };
     };
     return out.map(carry);
   }
@@ -1632,8 +1683,7 @@ export class GridDocument {
     const scene = this.scene();
     const coming = new Set<string>();
     const collect = (tree: SceneTree) => {
-      if (tree.instance) return;
-      if (tree.component === true && !this.isComponent(tree.id)) coming.add(tree.id);
+      if (!tree.instance && tree.component === true && !this.isComponent(tree.id)) coming.add(tree.id);
       tree.children.forEach(collect);
     };
     trees.forEach(collect);
@@ -1642,11 +1692,15 @@ export class GridDocument {
       const here = tree.component === true && this.isComponent(tree.id);
       const component = here ? tree.id : tree.instance?.component;
       if (component !== undefined) {
-        if (!here && coming.has(component)) return;
+        if (!here && coming.has(component)) {
+          tree.children.forEach((child, i) => visit(child, `${at}.children[${i}]`, around, aroundName));
+          return;
+        }
         if (this.isComponent(component)) {
           if (around !== null && reachesComponent(component, around, scene)) {
             issues.push(`${at}: "${scene.node(component)!.name}" can't go inside "${aroundName}": the component would contain itself`);
           }
+          if (!here) tree.children.forEach((child, i) => visit(child, `${at}.children[${i}]`, around, aroundName));
         } else if (tree.expanded) issues.push(...treeIssues([asPlainLayers(tree.expanded)], `${at}.expanded`));
         else issues.push(`${at}: its component isn't in this document`);
         return;
@@ -1682,6 +1736,7 @@ export class GridDocument {
     const tree = instanceTree(scene.node(id)!, scene);
     if (!tree) throw new GridError(`${id} can't be detached: its component is missing`);
     const themes = this.getThemeNames();
+    const existingChildren = new Set(this.getChildren(id).map((c) => c.id));
     this.transact(() => {
       const y = this.requireY(id);
       y.delete('instance');
@@ -1698,7 +1753,46 @@ export class GridDocument {
       if (tree.states) writeOverrides(y, 'states', tree.states);
       if (tree.theme !== undefined && tree.type === 'frame' && themes.includes(tree.theme)) y.set('theme', tree.theme);
       const copies: CopyContext = { coming: new Set(), mains: new Map(), links: [] };
-      for (const child of tree.children) this.copyTree(child, id, null, {}, origin, copies, 'detached');
+      const placed = new Set<string>();
+      const place = (node: SceneTree, parentId: string): void => {
+        // Real slotted children already live in the document: move them into their slot container and keep their ids.
+        if (node.source === undefined && existingChildren.has(node.id)) {
+          const cy = this.requireY(node.id);
+          const index = this.indexFor(parentId, null, node.id);
+          cy.set('parentId', parentId);
+          cy.set('index', index);
+          cy.delete('slot');
+          placed.add(node.id);
+          return;
+        }
+        if (node.instance && node.source !== undefined) {
+          this.copyTree(this.getTree(node.source)[0]!, parentId, null, {}, origin, copies);
+          return;
+        }
+        const theme = node.theme && node.type === 'frame' && themes.includes(node.theme) ? { theme: node.theme } : {};
+        const newId = this.createNode(
+          {
+            type: node.type,
+            tag: node.tag,
+            name: node.name,
+            parentId,
+            text: node.text,
+            styles: node.styles,
+            breakpoints: node.breakpoints,
+            states: node.states,
+            attributes: node.attributes,
+            ...theme,
+          },
+          origin,
+        );
+        if (node.hidden || node.locked) this.updateNode(newId, { hidden: node.hidden, locked: node.locked }, origin);
+        for (const grand of node.children) place(grand, newId);
+      };
+      for (const child of tree.children) place(child, id);
+      // Any child targeting a removed slot stays under `id` with its stale slot cleared.
+      for (const cid of existingChildren) {
+        if (!placed.has(cid)) this.nodes.get(cid)?.delete('slot');
+      }
       this.linkInstances(copies);
     }, origin);
   }
@@ -1794,8 +1888,20 @@ export class GridDocument {
       const here = node.component === true && this.isComponent(node.id);
       const ref = here ? { component: node.id, props: {} } : node.instance;
       if (ref && (here || copies.coming.has(ref.component) || this.isComponent(ref.component))) {
-        const own = here ? {} : { styles: node.styles, breakpoints: node.breakpoints, states: node.states, attributes: node.attributes, ...theme };
+        const own = here
+          ? {}
+          : {
+              styles: node.styles,
+              breakpoints: node.breakpoints,
+              states: node.states,
+              attributes: node.attributes,
+              ...(node.slot && { slot: node.slot }),
+              ...theme,
+            };
         const newId = this.createNode({ type: 'frame', name: root.name ?? node.name, parentId, beforeId, ...own }, origin);
+        if (!here) {
+          for (const child of node.children) this.copyTree(child, newId, null, {}, origin, copies, mode);
+        }
         copies.links.push({ id: newId, component: ref.component, props: ref.props });
         return flags(newId);
       }
@@ -1821,6 +1927,7 @@ export class GridDocument {
         ...theme,
         ...(component && { component: true }),
         ...(mode === 'linked' && node.bind && { bind: node.bind }),
+        ...(mode === 'linked' && node.slot && { slot: node.slot }),
       },
       origin,
     );
@@ -1927,7 +2034,7 @@ export class GridDocument {
       const insert = (parentId: string | null) => {
         for (const n of sortSiblings(byParent.get(parentId) ?? [])) {
           // Merged edits can leave a frame naming a theme that was removed.
-          const { theme, component: _component, bind: _bind, instance: _instance, source: _source, ...node } = n;
+          const { theme, component: _component, bind: _bind, instance: _instance, source: _source, slot: _slot, ...node } = n;
           this.createNode({ ...node, parentId, ...(theme && themeNames.includes(theme) && { theme }) }, origin);
           if (n.hidden || n.locked) this.updateNode(n.id, { hidden: n.hidden, locked: n.locked }, origin);
           insert(n.id);
@@ -1943,6 +2050,7 @@ export class GridDocument {
         const bind = cleanBindings(n.bind);
         if (bind) y.set('bind', bind);
         if (n.instance && typeof n.instance.component === 'string' && n.type === 'frame') writeInstance(y, n.instance.component, n.instance.props ?? {});
+        if (typeof n.slot === 'string' && PROP_NAME.test(n.slot)) y.set('slot', n.slot);
       }
     }, origin);
   }
@@ -1978,9 +2086,29 @@ export class GridDocument {
     if (parent.get('type') !== 'frame' || VOID_TAGS.has(parent.get('tag') as string)) {
       throw new GridError(`Node ${parentId} cannot contain children`);
     }
-    if (typeof parent.get('instance') === 'string') {
-      throw new GridError(`"${parent.get('name')}" (${parentId}) is an instance: its layers come from its component. Add layers to the component, or detach the instance (instance: null)`);
+    const compId = parent.get('instance');
+    if (typeof compId === 'string') {
+      const slots = componentSlots(compId, this.scene());
+      if (slots.length === 0) {
+        throw new GridError(`"${parent.get('name')}" (${parentId}) is an instance: its layers come from its component (no slots). Add a slot (bind.slot) to the component, add layers to the component, or detach the instance (instance: null)`);
+      }
     }
+  }
+
+  /** Why a child targeting `slot` can't go into `parentId` (only checked when `parentId` is already an instance). */
+  private childSlotIssues(parentId: string | null, slot: string): string[] {
+    if (parentId === null) return [];
+    const compId = this.nodes.get(parentId)?.get('instance');
+    if (typeof compId !== 'string') return [];
+    const scene = this.scene();
+    const slots = componentSlots(compId, scene);
+    if (slots.includes(slot)) return [];
+    const compName = scene.node(compId)?.name ?? compId;
+    return [
+      slots.length
+        ? `"${compName}" has no slot "${slot}" (its slots: ${slots.join(', ')})`
+        : `"${compName}" has no slots: mark a container in it with bind: { "slot": "${slot}" } first`,
+    ];
   }
 
   /**
@@ -2046,6 +2174,16 @@ export class GridDocument {
         issues.push(`"${y.get('name')}" has ${users.length === 1 ? 'an instance' : `${users.length} instances`}: delete or detach ${users.length === 1 ? 'it' : 'them'} before it stops being a component`);
       }
     }
+    if (patch.bind?.slot) {
+      const scene = this.scene();
+      const around = patch.component === true ? id : enclosingComponent(id, scene);
+      if (around !== null) {
+        const currentSlot = cleanBindings(y.get('bind') as Record<string, unknown> | undefined)?.slot;
+        if (currentSlot !== patch.bind.slot && componentSlots(around, scene).includes(patch.bind.slot)) {
+          issues.push(`"${scene.node(around)!.name}" already has a slot named "${patch.bind.slot}"`);
+        }
+      }
+    }
     if (patch.props) {
       const scene = this.scene();
       const component = scene.node(y.get('instance') as string);
@@ -2085,7 +2223,7 @@ export class GridDocument {
 
 /** What an instance draws, as the ordinary layers it's copied as where its component isn't available. */
 function asPlainLayers(tree: SceneTree): SceneTree {
-  const { instance: _instance, component: _component, bind: _bind, source: _source, expanded: _expanded, ...rest } = tree;
+  const { instance: _instance, component: _component, bind: _bind, source: _source, slot: _slot, expanded: _expanded, ...rest } = tree;
   return { ...rest, children: tree.children.map(asPlainLayers) };
 }
 

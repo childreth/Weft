@@ -1,4 +1,4 @@
-import { invokerAction, type Command } from '@weft/core';
+import { invokerAction, parseTilt, type Command } from '@weft/core';
 import { scene } from '../editor/editor';
 import { useEditor } from '../editor/store';
 import { zoomTo } from '../editor/viewport';
@@ -199,15 +199,75 @@ export function installBehaviors(root: ShadowRoot, artboardId: string): () => vo
     }
   };
 
+  // 3D pointer-hover card tilt (`data-tilt`, optional `data-tilt-glare` / `data-tilt-scale` / `data-tilt-perspective`).
+  let activeTilt: HTMLElement | null = null;
+  const resetTilt = (el: HTMLElement | null) => {
+    if (!el) return;
+    el.removeAttribute('data-gf-tilting');
+    el.style.setProperty('--weft-tilt-rx', '0deg');
+    el.style.setProperty('--weft-tilt-ry', '0deg');
+  };
+  const onPointerMove = (e: Event) => {
+    if (!interacting()) {
+      if (activeTilt) {
+        resetTilt(activeTilt);
+        activeTilt = null;
+      }
+      return;
+    }
+    const pe = e as PointerEvent;
+    let el: HTMLElement | null = null;
+    for (const t of pe.composedPath()) {
+      if (t === root) break;
+      if (t instanceof HTMLElement && t.hasAttribute('data-tilt')) {
+        el = t;
+        break;
+      }
+    }
+    if (el !== activeTilt) {
+      resetTilt(activeTilt);
+      activeTilt = el;
+    }
+    if (!el) return;
+    const cfg = parseTilt((name) => el!.getAttribute(name));
+    if (!cfg) {
+      resetTilt(el);
+      activeTilt = null;
+      return;
+    }
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return;
+    const px = Math.max(0, Math.min(1, (pe.clientX - r.left) / r.width));
+    const py = Math.max(0, Math.min(1, (pe.clientY - r.top) / r.height));
+    el.style.setProperty('--weft-tilt-rx', `${((0.5 - py) * 2 * cfg.maxDeg).toFixed(2)}deg`);
+    el.style.setProperty('--weft-tilt-ry', `${((px - 0.5) * 2 * cfg.maxDeg).toFixed(2)}deg`);
+    el.style.setProperty('--weft-pointer-x', `${(px * 100).toFixed(1)}%`);
+    el.style.setProperty('--weft-pointer-y', `${(py * 100).toFixed(1)}%`);
+    el.style.setProperty('--weft-tilt-scale', String(cfg.scale));
+    el.style.setProperty('--weft-tilt-perspective', cfg.perspective);
+    el.style.setProperty('--weft-tilt-glare', String(cfg.glare));
+    el.setAttribute('data-gf-tilting', '');
+  };
+  const onPointerLeave = () => {
+    resetTilt(activeTilt);
+    activeTilt = null;
+  };
+
   const listeners = [
     ['click', onClick],
     ['pointerdown', onPointerDown],
+    ['pointermove', onPointerMove],
+    ['pointercancel', onPointerLeave],
     ['keydown', onKeyDown],
     ['submit', onSubmit],
     ['mousedown', onMouseDown],
   ] as const;
   for (const [type, fn] of listeners) root.addEventListener(type, fn, true);
+  root.host.addEventListener('pointerleave', onPointerLeave);
   return () => {
+    resetTilt(activeTilt);
+    activeTilt = null;
     for (const [type, fn] of listeners) root.removeEventListener(type, fn, true);
+    root.host.removeEventListener('pointerleave', onPointerLeave);
   };
 }

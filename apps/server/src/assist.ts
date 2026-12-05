@@ -22,8 +22,8 @@ import { parentsText, profileFor, selectionParts, smallSelection, smallSystemPro
 export const DEFAULT_OLLAMA_URL = 'http://127.0.0.1:11434';
 /** Tool-calling rounds in one turn. Converting a design to components took a correct model more than 12; repeats are stopped separately (`MAX_REPEATS`). */
 const MAX_STEPS = 30;
-/** The least a tool result is cut to: what a model loaded with a small context, or one we know nothing about, gets. */
-const MAX_TOOL_RESULT_CHARS = 8000;
+/** The least a tool result is cut to: large enough for a whole outline or card even when a model's loaded context is small or unknown. */
+const MAX_TOOL_RESULT_CHARS = 16_000;
 /** Cloud models have large contexts: room for the whole design skill. Also the most a local model gets. */
 const MAX_CLOUD_TOOL_RESULT_CHARS = 60_000;
 /**
@@ -182,8 +182,8 @@ const HISTORY_TURNS = 6;
 const SESSION_IDLE_MS = 30 * 60 * 1000;
 /** Filled in by the assistant, so small models never have to get them right. */
 const INJECTED_ARGS = ['doc', 'model'];
-/** Not offered to local models: the skill and flow tests' schema would fill a small context, and most can't see images. */
-const LOCAL_EXCLUDED_TOOLS = new Set(['read_skill', 'get_screenshot', 'test_flow']);
+/** Not offered to local models: the skill and flow tests' schema would fill a small context. */
+const LOCAL_EXCLUDED_TOOLS = new Set(['read_skill', 'test_flow']);
 
 export const SESSION_ID = /^[A-Za-z0-9_-]{8,64}$/;
 
@@ -302,12 +302,12 @@ export function injectArgs(args: Record<string, unknown>, takes: readonly string
   return out;
 }
 
-/** Cloud models get the design skill; models that can see images get screenshots. */
+/** Cloud models get the design skill and flow tests; any model that can see images (local or cloud) gets screenshots. */
 export function toolsFor(tools: OllamaTool[], model: Pick<AssistModel, 'cloud' | 'vision'> | undefined): OllamaTool[] {
   return tools.filter(({ function: { name } }) => {
-    if (!LOCAL_EXCLUDED_TOOLS.has(name)) return true;
-    if (!model?.cloud) return false;
-    return name !== 'get_screenshot' || model.vision;
+    if (name === 'get_screenshot') return !!model?.vision;
+    if (LOCAL_EXCLUDED_TOOLS.has(name)) return !!model?.cloud;
+    return true;
   });
 }
 
@@ -454,11 +454,13 @@ export class Assistant {
     return `${SERVER_INSTRUCTIONS}
 
 You are the assistant built into the Weft editor, running on ${info?.cloud ? 'a cloud' : 'a local'} model. The "doc" and "model" arguments are filled in for you: never pass them. ${
-      !info?.cloud
-        ? "read_skill and get_screenshot aren't available here: skip those steps."
-        : info.vision
-          ? 'Before designing something new, read the skill; check visual changes with get_screenshot.'
+      info?.cloud
+        ? info.vision
+          ? 'Before designing something new, read the skill; check visual changes with get_screenshot (pass grid: true when placing overlays on an image).'
           : "Before designing something new, read the skill. get_screenshot isn't available here: check your work with get_layout."
+        : info?.vision
+          ? "read_skill isn't available here: skip that step. You can inspect the canvas with get_screenshot (pass grid: true when placing overlays on an image)."
+          : "read_skill and get_screenshot aren't available here: skip those steps."
     }
 Make the change the user asks for with as few tool calls as possible, batching nodes into one create_nodes or update_nodes call. Use node ids exactly as given. When done, reply in one or two short sentences saying what you changed. Do not paste JSON back to the user.
 
@@ -582,11 +584,15 @@ ${selection}`;
           // Small models loop on the same call; its result is already in the history.
           // A successful edit changes the document, so reads after it aren't repeats.
           const key = `${name} ${JSON.stringify(args)}`;
-          if (seen.has(key)) repeats++;
-          const text = seen.has(key)
+          const repeated = seen.has(key);
+          if (repeated) repeats++;
+          const text = repeated
             ? { text: 'You already made this exact call in this turn; its result is above. Use it, try something different, or answer the user.', isError: true, images: [] }
             : await this.callTool(session, tools, name, injectArgs(args, session.injects.get(name) ?? [], req));
-          if (!text.isError && !READ_TOOL.test(name)) seen.clear();
+          if (!repeated && !text.isError) {
+            repeats = 0;
+            if (!READ_TOOL.test(name)) seen.clear();
+          }
           seen.add(key);
           emit({ type: 'tool_result', name, ok: !text.isError, text: text.text.slice(0, 400) });
           resultLimit ??= info?.cloud ? MAX_CLOUD_TOOL_RESULT_CHARS : toolResultLimit(await this.loadedContext(req.model, signal));

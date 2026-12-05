@@ -46,6 +46,46 @@ describe('scene3d and .glb assets', () => {
     expect(scene3DIssue(JSON.stringify({ parts: [{ type: 'teapot' }] }))).toMatch(/type must be/);
     expect(scene3DIssue(JSON.stringify({ parts: [{ type: 'box', material: { color: 'url(evil)' } }] }))).toMatch(/hex color/);
     expect(scene3DIssue(JSON.stringify({ parts: [{ type: 'lathe', points: [[1, 0]] }] }))).toMatch(/at least two/);
+
+    // Vertical particle-only scenes (parts: [] or omitted) + axis/origin/endOuterRadius.
+    const risingSparkles = JSON.stringify({
+      parts: [],
+      particles: [
+        {
+          count: 90,
+          axis: 'y',
+          from: -0.8,
+          to: 1.4,
+          origin: [0, -0.2, 0],
+          innerRadius: 0.02,
+          outerRadius: 0.2,
+          endOuterRadius: 0.65,
+          speed: 0.7,
+          swirl: 1.4,
+          size: 0.2,
+          color: '#e9d5ff',
+          endColor: '#7c3aed',
+          opacity: 0.9,
+        },
+      ],
+    });
+    expect(scene3DIssue(risingSparkles)).toBeNull();
+    expect(parseScene3D(risingSparkles)?.particles).toHaveLength(1);
+    expect(
+      scene3DIssue(
+        JSON.stringify({
+          particles: [{ count: 20, fromX: -1, toX: 1, innerRadius: 0, outerRadius: 0.5, speed: 1, color: '#fff' }],
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      scene3DIssue(
+        JSON.stringify({
+          parts: [],
+          particles: [{ count: 20, axis: 'w', from: 0, to: 1, innerRadius: 0, outerRadius: 0.5, speed: 1, color: '#fff' }],
+        }),
+      ),
+    ).toMatch(/axis must be/);
   });
 
   it('parses and formats camera-orbit values', () => {

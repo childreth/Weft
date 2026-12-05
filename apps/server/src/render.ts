@@ -102,6 +102,58 @@ const MEASURE_LAYERS = `function ({ ids, text }) {
   });
 }`;
 
+/**
+ * Draws a 10% percentage coordinate grid over the clipped screenshot area so vision
+ * models can read left/top % directly when placing graphics over an image. Injected
+ * after `MEASURE_BOXES` so it never perturbs layout or reported boxes. Source text,
+ * like MEASURE_BOXES.
+ */
+const DRAW_GRID = `function ({ x, y, width, height }) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
+  svg.setAttribute('width', String(width));
+  svg.setAttribute('height', String(height));
+  svg.style.cssText = 'position:fixed;left:' + x + 'px;top:' + y + 'px;width:' + width + 'px;height:' + height + 'px;pointer-events:none;z-index:2147483647;overflow:visible;';
+  const add = function (tag, attrs, text) {
+    const el = document.createElementNS(ns, tag);
+    for (const k in attrs) el.setAttribute(k, String(attrs[k]));
+    if (text !== undefined) el.textContent = text;
+    svg.appendChild(el);
+    return el;
+  };
+  const stepX = width < 220 ? 20 : 10;
+  const stepY = height < 220 ? 20 : 10;
+  const compactX = width < 380;
+  const drawLine = function (x1, y1, x2, y2, mid) {
+    add('line', { x1, y1, x2, y2, stroke: 'rgba(0,0,0,0.48)', 'stroke-width': mid ? 2.5 : 2 });
+    add('line', { x1, y1, x2, y2, stroke: mid ? 'rgba(0,229,255,0.92)' : 'rgba(255,255,255,0.72)', 'stroke-width': mid ? 1.25 : 0.85, ...(mid ? {} : { 'stroke-dasharray': '3 3' }) });
+  };
+  const drawPill = function (px, py, label, mid) {
+    const padX = 3;
+    const charW = 6;
+    const w = label.length * charW + padX * 2;
+    const h = 13;
+    add('rect', { x: px, y: py, width: w, height: h, rx: 2.5, fill: mid ? 'rgba(0,55,68,0.86)' : 'rgba(0,0,0,0.72)' });
+    add('text', { x: px + w / 2, y: py + 9.5, 'text-anchor': 'middle', fill: mid ? '#7ff6ff' : '#ffffff', 'font-family': 'ui-monospace,Menlo,monospace', 'font-size': 9.5, 'font-weight': 600 }, label);
+  };
+  for (let p = stepX; p < 100; p += stepX) {
+    const lx = Math.round((width * p) / 100) + 0.5;
+    const mid = p === 50;
+    drawLine(lx, 0, lx, height, mid);
+    const label = compactX ? String(p) : p + '%';
+    const pw = label.length * 6 + 6;
+    drawPill(Math.max(2, Math.min(width - pw - 2, lx - pw / 2)), 3, label, mid);
+  }
+  for (let p = stepY; p < 100; p += stepY) {
+    const ly = Math.round((height * p) / 100) + 0.5;
+    const mid = p === 50;
+    drawLine(0, ly, width, ly, mid);
+    drawPill(3, Math.max(18, Math.min(height - 15, ly - 6.5)), p + '%', mid);
+  }
+  document.documentElement.appendChild(svg);
+}`;
+
 export interface RenderBox {
   id: string;
   tag: string;
@@ -177,7 +229,7 @@ export class Renderer {
    * element `[data-gf-id=target]` when given. Boxes cover that element's
    * subtree to `depth` levels, relative to the screenshot's top-left.
    */
-  async screenshot(html: string, opts: { width: number; target?: string; depth?: number; scale?: number; resource?: Resource }): Promise<RenderResult> {
+  async screenshot(html: string, opts: { width: number; target?: string; depth?: number; scale?: number; grid?: boolean; resource?: Resource }): Promise<RenderResult> {
     const selector = opts.target ? `[data-gf-id="${opts.target.replace(/["\\]/g, '')}"]` : '.weft-artboard';
     const width = Math.round(opts.width);
     const load = (scale: number, height: number) => this.open(html, { width, height, scale, resource: opts.resource });
@@ -193,8 +245,9 @@ export class Renderer {
       const scale = Math.min(opts.scale ?? 1, MAX_EDGE / Math.max(box.width, height), 2);
       await context.close();
       ({ context, page } = await load(scale, Math.ceil(Math.max(800, box.y + height))));
-      const png = await page.screenshot({ clip: { x: box.x, y: box.y, width: box.width, height }, type: 'png' });
       const boxes = (await page.evaluate(`(${MEASURE_BOXES})(${JSON.stringify({ selector, depth: opts.depth ?? 2, max: MAX_BOXES })})`)) as RenderBox[];
+      if (opts.grid) await page.evaluate(`(${DRAW_GRID})(${JSON.stringify({ x: box.x, y: box.y, width: box.width, height })})`);
+      const png = await page.screenshot({ clip: { x: box.x, y: box.y, width: box.width, height }, type: 'png' });
       return {
         png,
         width: Math.round(box.width),

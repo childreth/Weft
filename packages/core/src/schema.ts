@@ -226,6 +226,9 @@ export const STYLE_PROP_META = {
   overflowY: { group: 'effects', options: ['visible', 'hidden', 'auto', 'clip'] },
   transform: { group: 'effects' },
   transformOrigin: { group: 'effects' },
+  perspective: { group: 'effects' },
+  transformStyle: { group: 'effects', options: ['flat', 'preserve-3d'] },
+  backfaceVisibility: { group: 'effects', options: ['visible', 'hidden'] },
   rotate: { group: 'effects' },
   scale: { group: 'effects' },
   translate: { group: 'effects' },
@@ -378,10 +381,12 @@ export interface SceneNode {
   locked?: boolean;
   /** A main component: the definition its instances draw. Never an artboard, an instance, or inside another component. */
   component?: true;
-  /** Which of this layer's fields take a prop of the component it's in: `{ text: 'label' }`. */
+  /** Which of this layer's fields take a prop of the component it's in: `{ text: 'label', slot: 'children' }`. */
   bind?: NodeBindings;
-  /** An instance: this frame draws its component's layers with these prop values, and has no children of its own. */
+  /** An instance: this frame draws its component's layers with these prop values, and may hold children for its component's slots. */
   instance?: InstanceRef;
+  /** On a direct child of an instance: which named slot of the component it fills (omitted = default slot). */
+  slot?: string;
   /**
    * Only on layers drawn for an instance (`instanceTree`), never stored: the
    * component layer this one comes from. Such a layer has no id of its own to
@@ -399,8 +404,8 @@ export interface SceneTree extends Omit<SceneNode, 'parentId' | 'index'> {
   expanded?: SceneTree;
 }
 
-/** A layer's fields that a component prop can set: its text, style properties, and attributes. */
-export const BIND_FIELDS = ['text', 'styles', 'attributes'] as const;
+/** A layer's fields that a component prop can set: its text, style properties, attributes, or slot children. */
+export const BIND_FIELDS = ['text', 'styles', 'attributes', 'slot'] as const;
 export type BindField = (typeof BIND_FIELDS)[number];
 export interface NodeBindings {
   /** The prop that sets this text layer's text. */
@@ -409,12 +414,15 @@ export interface NodeBindings {
   styles?: Partial<Record<StyleProp, string>>;
   /** Attributes and the prop that sets each: `{ 'aria-current': 'current' }`. */
   attributes?: Record<string, string>;
+  /** Marks this container frame as a named slot (e.g. `'children'`, `'actions'`) that instances can fill with their own children. */
+  slot?: string;
 }
 /** A change to a layer's bindings: merged by field (and by style property or attribute); null removes. */
 export interface NodeBindingsPatch {
   text?: string | null;
   styles?: Partial<Record<string, string | null>> | null;
   attributes?: Record<string, string | null> | null;
+  slot?: string | null;
 }
 
 export const ATTRIBUTE_NAME = /^[a-zA-Z_:][-a-zA-Z0-9_:.]*$/;

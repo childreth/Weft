@@ -39,6 +39,7 @@ beforeAll(async () => {
           models: [
             { name: 'small:1b', size: 1, capabilities: ['completion', 'tools'] },
             { name: 'big:27b', size: 27, capabilities: ['completion', 'tools', 'thinking'] },
+            { name: 'qwen4:35b', size: 35, capabilities: ['completion', 'tools', 'vision'] },
             { name: 'gpt-oss:20b', size: 20, capabilities: ['completion', 'tools', 'thinking'] },
             { name: 'vision-only', size: 5, capabilities: ['completion', 'vision'] },
             { name: 'kimi:cloud', size: 100, capabilities: ['completion', 'tools', 'thinking'] },
@@ -113,20 +114,28 @@ describe('assist', () => {
     const { models } = (await res.json()) as {
       models: Array<{ name: string; thinking: boolean; thinkLevels: boolean; cloud: boolean; vision: boolean }>;
     };
-    expect(models.map((m) => m.name)).toEqual(['big:27b', 'gpt-oss:20b', 'small:1b', 'kimi:cloud', 'qwen3-vl:235b-cloud']);
-    expect(models.map((m) => m.cloud)).toEqual([false, false, false, true, true]);
-    expect(models.map((m) => m.thinking)).toEqual([true, true, false, true, false]);
+    expect(models.map((m) => m.name)).toEqual(['qwen4:35b', 'big:27b', 'gpt-oss:20b', 'small:1b', 'kimi:cloud', 'qwen3-vl:235b-cloud']);
+    expect(models.map((m) => m.cloud)).toEqual([false, false, false, false, true, true]);
+    expect(models.map((m) => m.thinking)).toEqual([false, true, true, false, true, false]);
     // Only some families take an effort level.
-    expect(models.map((m) => m.thinkLevels)).toEqual([false, true, false, false, false]);
-    expect(models[4]!.vision).toBe(true);
+    expect(models.map((m) => m.thinkLevels)).toEqual([false, false, true, false, false, false]);
+    expect(models.map((m) => m.vision)).toEqual([true, false, false, false, false, true]);
   });
 
-  it('gives cloud models the skill, screenshots when they can see, and their reasoning', async () => {
+  it('gives cloud models the skill, screenshots to any vision model (local or cloud), and their reasoning', async () => {
     const names = () => requests.at(-1)!.tools.map((t) => t.function.name);
     await chat({ prompt: 'hi', model: 'big:27b' });
     expect(names()).not.toContain('read_skill');
+    expect(names()).not.toContain('get_screenshot');
     expect(requests.at(-1)!.think).toBe(false);
     expect(requests.at(-1)!.messages[0]!.content).toContain('running on a local model');
+
+    // Local vision models get get_screenshot (still without read_skill/test_flow).
+    await chat({ prompt: 'look at the portrait', model: 'qwen4:35b' });
+    expect(names()).toContain('get_screenshot');
+    expect(names()).not.toContain('read_skill');
+    expect(names()).not.toContain('test_flow');
+    expect(requests.at(-1)!.messages[0]!.content).toContain('get_screenshot (pass grid: true');
 
     await chat({ prompt: 'hi', model: 'kimi:cloud' });
     expect(names()).toContain('read_skill');
@@ -409,26 +418,52 @@ describe('assist', () => {
   it('answers a repeated identical call from history and says when a result was cut off', async () => {
     const doc = server.rooms.get('assist').doc;
     const board = doc.createNode({ type: 'frame', name: 'Big', frame: { x: 0, y: 0, width: 400, height: 300 } });
-    for (let i = 0; i < 80; i++) doc.createNode({ type: 'text', parentId: board, text: `Line ${i} `.repeat(4), name: `Line ${i}` });
+    for (let i = 0; i < 120; i++) doc.createNode({ type: 'text', parentId: board, text: `Line ${i} `.repeat(4), name: `Line ${i}` });
     const read = { function: { name: 'get_canvas', arguments: { maxDepth: 12 } } };
     replies = [
       { role: 'assistant', content: '', tool_calls: [read] },
       { role: 'assistant', content: '', tool_calls: [read] },
       { role: 'assistant', content: '', tool_calls: [read] },
-      { role: 'assistant', content: 'The board has 80 lines.' },
+      { role: 'assistant', content: 'The board has 120 lines.' },
     ];
     const events = await chat({ prompt: 'look' });
     const results = events.filter((e) => e.type === 'tool_result') as Array<{ ok: boolean; text: string }>;
     expect(results.map((r) => r.ok)).toEqual([true, false, false]);
     // After two refused repeats the model is asked to answer, with no tools to call.
-    expect(events.at(-2)).toEqual({ type: 'message', text: 'The board has 80 lines.' });
+    expect(events.at(-2)).toEqual({ type: 'message', text: 'The board has 120 lines.' });
     const last = requests.at(-1) as unknown as { tools?: unknown; messages: Array<{ content: string }> };
     expect(last.tools).toBeUndefined();
     expect(last.messages[0]!.content).toContain('Stop calling tools');
     expect(results[1]!.text).toContain('already made this exact call');
     const canvas = requests.at(-2)!.messages.filter((m) => m.role === 'tool').at(-2)!;
     expect(canvas.content).toContain('[Cut off:');
-    expect(canvas.content).toContain('showing the first 8000');
+    expect(canvas.content).toContain('showing the first 16000');
+  });
+
+  it('resets the repeat count after a successful non-repeat call', async () => {
+    const doc = server.rooms.get('assist').doc;
+    const box = doc.createNode({ type: 'frame', name: 'ResetBox', frame: { x: 0, y: 0, width: 200, height: 100 } });
+    const readAll = { function: { name: 'get_canvas', arguments: { detail: 'outline' } } };
+    const readBox = { function: { name: 'get_canvas', arguments: { rootId: box } } };
+    const edit = { function: { name: 'update_nodes', arguments: { updates: [{ id: box, styles: { padding: '8px' } }] } } };
+    replies = [
+      { role: 'assistant', content: '', tool_calls: [readAll] },
+      { role: 'assistant', content: '', tool_calls: [readAll] }, // repeat #1
+      { role: 'assistant', content: '', tool_calls: [readBox] }, // progress -> resets repeat count
+      { role: 'assistant', content: '', tool_calls: [readBox] }, // repeat #1 again (not consecutive with first)
+      { role: 'assistant', content: '', tool_calls: [edit] },    // still has tools and applies the edit
+      { role: 'assistant', content: 'Padded the box.' },
+    ];
+    const events = await chat({ prompt: 'pad box', session: 'repeat-reset' });
+    const results = events.filter((e) => e.type === 'tool_result') as Array<{ name: string; ok: boolean }>;
+    expect(results.map((r) => [r.name, r.ok])).toEqual([
+      ['get_canvas', true],
+      ['get_canvas', false],
+      ['get_canvas', true],
+      ['get_canvas', false],
+      ['update_nodes', true],
+    ]);
+    expect(events.at(-2)).toEqual({ type: 'message', text: 'Padded the box.' });
   });
 
   it('allows re-reading the same call after a successful edit', async () => {
@@ -452,27 +487,27 @@ describe('assist', () => {
   });
 
   it('lets a model loaded with a large context read more of a tool result', async () => {
-    // The board from the test above: its read is far longer than 8,000 characters.
+    // The board from the test above: its read is far longer than 16,000 characters.
     const read = { function: { name: 'get_canvas', arguments: { maxDepth: 11 } } };
     const toolResult = () => requests.at(-1)!.messages.filter((m) => m.role === 'tool').at(-1)!.content;
     try {
       loaded = [{ name: 'big:27b', context_length: 131072 }];
       replies = [{ role: 'assistant', content: '', tool_calls: [read] }, { role: 'assistant', content: 'Read it.' }];
       await chat({ prompt: 'look again', session: 'context-session-1' });
-      expect(toolResult()).toContain('Line 79');
+      expect(toolResult()).toContain('Line 119');
       expect(toolResult()).not.toContain('[Cut off:');
       // Another model being loaded says nothing about this one.
       loaded = [{ name: 'small:1b', context_length: 131072 }];
       replies = [{ role: 'assistant', content: '', tool_calls: [read] }, { role: 'assistant', content: 'Read it.' }];
       await chat({ prompt: 'look again', session: 'context-session-2' });
-      expect(toolResult()).toContain('showing the first 8000');
+      expect(toolResult()).toContain('showing the first 16000');
     } finally {
       loaded = [];
     }
-    // A tenth of the context, in characters: never under the old 8,000, never over what cloud models get.
-    expect(toolResultLimit(undefined)).toBe(8000);
-    expect(toolResultLimit(8192)).toBe(8000);
-    expect(toolResultLimit(32768)).toBe(9830);
+    // A tenth of the context, in characters: never under 16,000, never over what cloud models get.
+    expect(toolResultLimit(undefined)).toBe(16000);
+    expect(toolResultLimit(8192)).toBe(16000);
+    expect(toolResultLimit(32768)).toBe(16000);
     expect(toolResultLimit(65536)).toBe(19661);
     expect(toolResultLimit(131072)).toBe(39322);
     expect(toolResultLimit(262144)).toBe(60000);

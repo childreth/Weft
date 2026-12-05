@@ -8,7 +8,7 @@ import {
   type ArtboardFrame,
 } from '@weft/core';
 import { imageFiles, insertImages } from '../editor/assets';
-import { goToComponent } from '../editor/components';
+import { canHoldChildren, goToComponent } from '../editor/components';
 import { doc, history, isLocked, recordHugHeight, run, scene, useChildren } from '../editor/editor';
 import { useEditor, type Camera } from '../editor/store';
 import { Artboard } from './Artboard';
@@ -79,7 +79,7 @@ export function hitTest(event: Event): Hit {
 function containerFor(id: string): string | null {
   const node = scene.nodes.get(id);
   if (!node) return null;
-  if (node.type === 'text' || VOID_TAGS.has(node.tag) || node.instance) return node.parentId;
+  if (!canHoldChildren(node)) return node.parentId;
   return id;
 }
 

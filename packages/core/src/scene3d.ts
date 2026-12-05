@@ -127,13 +127,25 @@ export interface ParticleStream3D {
   name?: string;
   /** Number of particles in this stream (1–600). */
   count: number;
-  fromX: number;
-  toX: number;
+  /** Flow axis: 'x' (default, horizontal), 'y' (vertical rising/falling), or 'z' (depth). */
+  axis?: 'x' | 'y' | 'z';
+  /** Start coordinate along `axis` (or legacy `fromX` when `axis` is 'x'). */
+  from?: number;
+  /** End coordinate along `axis` (or legacy `toX` when `axis` is 'x'). */
+  to?: number;
+  /** Legacy alias for `from` along the X axis. */
+  fromX?: number;
+  /** Legacy alias for `to` along the X axis. */
+  toX?: number;
+  /** Optional [x, y, z] origin offset for the stream center. */
+  origin?: Vec3;
   innerRadius: number;
   outerRadius: number;
+  /** Optional outer radius at `to` (creates expanding plumes or converging beams). */
+  endOuterRadius?: number;
   /** Axial flow speed in scene units per second. */
   speed: number;
-  /** Optional helical swirl around the X axis (radians per unit distance). */
+  /** Optional helical swirl around the flow axis (radians per unit distance). */
   swirl?: number;
   size?: number;
   color: string;
@@ -165,7 +177,8 @@ export interface Scene3D {
   particles?: ParticleStream3D[];
   /** Named interactive camera/focus presets triggered by buttons with `data-3d-target` + `data-3d-view`. */
   views?: Record<string, ViewPreset3D>;
-  parts: Part3D[];
+  /** 3D geometry parts; may be empty when `particles` is non-empty. */
+  parts?: Part3D[];
 }
 
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
@@ -298,9 +311,23 @@ export function scene3DIssue(raw: string): string | null {
       const p = `data-scene.particles[${i}]`;
       if (!isObj(s)) return `${p} must be an object`;
       if (!isNum(s.count) || s.count < 1 || s.count > 600) return `${p}.count must be between 1 and 600`;
-      if (!isNum(s.fromX) || !isNum(s.toX) || !isNum(s.innerRadius) || !isNum(s.outerRadius) || !isNum(s.speed)) {
-        return `${p} requires numeric fromX, toX, innerRadius, outerRadius, and speed`;
+      if (s.axis !== undefined && s.axis !== 'x' && s.axis !== 'y' && s.axis !== 'z') {
+        return `${p}.axis must be "x", "y", or "z"`;
       }
+      const from = s.from ?? s.fromX;
+      const to = s.to ?? s.toX;
+      if (!isNum(from) || !isNum(to) || !isNum(s.innerRadius) || !isNum(s.outerRadius) || !isNum(s.speed)) {
+        return `${p} requires numeric from/to (or fromX/toX), innerRadius, outerRadius, and speed`;
+      }
+      if (s.origin !== undefined && !isVec3(s.origin)) return `${p}.origin must be [x, y, z]`;
+      if (s.endOuterRadius !== undefined && (!isNum(s.endOuterRadius) || s.endOuterRadius < 0)) {
+        return `${p}.endOuterRadius must be a non-negative number`;
+      }
+      if (s.size !== undefined && (!isNum(s.size) || s.size <= 0)) return `${p}.size must be a positive number`;
+      if (s.opacity !== undefined && (!isNum(s.opacity) || s.opacity < 0 || s.opacity > 1)) {
+        return `${p}.opacity must be between 0 and 1`;
+      }
+      if (typeof s.color !== 'string') return `${p}.color must be a hex color, "transparent", or a CSS token like var(--color-primary)`;
       const c1 = checkColor(s.color, `${p}.color`);
       if (c1) return c1;
       const c2 = checkColor(s.endColor, `${p}.endColor`);
@@ -320,12 +347,17 @@ export function scene3DIssue(raw: string): string | null {
       }
     }
   }
-  if (!Array.isArray(parsed.parts) || parsed.parts.length === 0) {
-    return 'data-scene.parts must be a non-empty array of 3D parts';
+  const hasParticles = Array.isArray(parsed.particles) && parsed.particles.length > 0;
+  if (parsed.parts !== undefined && !Array.isArray(parsed.parts)) {
+    return 'data-scene.parts must be an array of 3D parts';
+  }
+  const parts = Array.isArray(parsed.parts) ? parsed.parts : [];
+  if (parts.length === 0 && !hasParticles) {
+    return 'data-scene.parts must be a non-empty array of 3D parts (or provide data-scene.particles)';
   }
   const counter = { n: 0, meshes: 0 };
-  for (let i = 0; i < parsed.parts.length; i++) {
-    const err = checkPart(parsed.parts[i], `data-scene.parts[${i}]`, counter);
+  for (let i = 0; i < parts.length; i++) {
+    const err = checkPart(parts[i], `data-scene.parts[${i}]`, counter);
     if (err) return err;
   }
   return null;
@@ -343,7 +375,7 @@ export function hasAnimatedParts(spec: Scene3D | null): boolean {
   if (spec.autoRotate || (spec.particles && spec.particles.length > 0)) return true;
   const check = (parts: Part3D[]): boolean =>
     parts.some((p) => Boolean(p.spin) || (p.children ? check(p.children) : false));
-  return check(spec.parts);
+  return check(spec.parts ?? []);
 }
 
 /** Whether any part in `spec` defines an `explodeOffset` for exploded/assembled toggling. */
@@ -351,7 +383,7 @@ export function hasExplodableParts(spec: Scene3D | null): boolean {
   if (!spec) return false;
   const check = (parts: Part3D[]): boolean =>
     parts.some((p) => Boolean(p.explodeOffset) || (p.children ? check(p.children) : false));
-  return check(spec.parts);
+  return check(spec.parts ?? []);
 }
 
 /**

@@ -79,3 +79,125 @@ export function linkedArtboard(href: string, artboards: readonly { id: string; n
   const slug = (s: string) => s.trim().toLowerCase().replace(/[\s_]+/g, '-');
   return artboards.find((a) => a.id === key)?.id ?? artboards.find((a) => slug(a.name) === slug(key))?.id ?? null;
 }
+
+/** Parsed declarative 3D pointer-hover tilt config from `data-tilt*` attributes. */
+export interface TiltConfig {
+  /** Max tilt angle in degrees (1–35, default 12). */
+  maxDeg: number;
+  /** Optional cursor-following specular glare peak opacity (0–1, 0 = off). */
+  glare: number;
+  /** Hover scale multiplier (0.8–1.25, default 1). */
+  scale: number;
+  /** CSS perspective distance (default "900px"). */
+  perspective: string;
+}
+
+const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n));
+
+/** Parses `data-tilt`, `data-tilt-glare`, `data-tilt-scale`, and `data-tilt-perspective` from a getter or attribute map. */
+export function parseTilt(read: ((name: string) => string | null | undefined) | Readonly<Record<string, string | undefined>>): TiltConfig | null {
+  const get = typeof read === 'function' ? read : (name: string) => read[name];
+  const rawTilt = get('data-tilt');
+  if (rawTilt === null || rawTilt === undefined || rawTilt.trim().toLowerCase() === 'false') return null;
+
+  const tiltNum = parseFloat(rawTilt);
+  const maxDeg = Number.isFinite(tiltNum) ? clamp(tiltNum, 1, 35) : 12;
+
+  const rawGlare = get('data-tilt-glare');
+  let glare = 0;
+  if (rawGlare !== null && rawGlare !== undefined && rawGlare.trim().toLowerCase() !== 'false') {
+    const gNum = parseFloat(rawGlare);
+    glare = Number.isFinite(gNum) ? clamp(gNum, 0, 1) : 0.25;
+  }
+
+  const rawScale = get('data-tilt-scale');
+  const sNum = rawScale != null ? parseFloat(rawScale) : NaN;
+  const scale = Number.isFinite(sNum) ? clamp(sNum, 0.8, 1.25) : 1;
+
+  const rawPersp = get('data-tilt-perspective')?.trim();
+  let perspective = '900px';
+  if (rawPersp) {
+    if (/^\d+(?:\.\d+)?$/.test(rawPersp)) perspective = `${clamp(parseFloat(rawPersp), 200, 4000)}px`;
+    else if (/^\d+(?:\.\d+)?(?:px|rem|em|vw|vh)$/.test(rawPersp)) perspective = rawPersp;
+  }
+
+  return { maxDeg, glare, scale, perspective };
+}
+
+/** Shared CSS driving `[data-tilt]` 3D pointer hover tilt and `[data-tilt-glare]` specular highlight. */
+export const TILT_CSS = `
+[data-tilt] {
+  --weft-tilt-rx: 0deg;
+  --weft-tilt-ry: 0deg;
+  --weft-pointer-x: 50%;
+  --weft-pointer-y: 50%;
+  --weft-tilt-scale: 1;
+  --weft-tilt-perspective: 900px;
+  --weft-tilt-glare: 0;
+  transform-style: preserve-3d;
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+[data-tilt-glare] { position: relative; }
+[data-tilt-glare]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 999;
+  opacity: 0;
+  transition: opacity 220ms ease;
+  mix-blend-mode: overlay;
+  background: radial-gradient(circle at var(--weft-pointer-x) var(--weft-pointer-y), rgba(255, 255, 255, var(--weft-tilt-glare)) 0%, rgba(255, 255, 255, 0) 65%);
+}
+[data-tilt][data-gf-tilting] {
+  transform: perspective(var(--weft-tilt-perspective)) rotateX(var(--weft-tilt-rx)) rotateY(var(--weft-tilt-ry)) scale(var(--weft-tilt-scale));
+  transition: transform 60ms linear;
+}
+[data-tilt-glare][data-gf-tilting]::after { opacity: 1; }
+@media (prefers-reduced-motion: reduce) {
+  [data-tilt][data-gf-tilting] { transform: none; }
+}
+`.trim();
+
+/** Tiny inline script injected into exported HTML only when an artboard uses `[data-tilt]`. */
+export const TILT_EXPORT_SCRIPT = `(function(){
+var clamp=function(n,a,b){return Math.max(a,Math.min(b,n));};
+var cfg=function(el){
+  var t=el.getAttribute('data-tilt');if(t===null||t.trim().toLowerCase()==='false')return null;
+  var tn=parseFloat(t),maxDeg=isFinite(tn)?clamp(tn,1,35):12;
+  var g=el.getAttribute('data-tilt-glare'),glare=0;
+  if(g!==null&&g.trim().toLowerCase()!=='false'){var gn=parseFloat(g);glare=isFinite(gn)?clamp(gn,0,1):0.25;}
+  var sn=parseFloat(el.getAttribute('data-tilt-scale')||''),scale=isFinite(sn)?clamp(sn,0.8,1.25):1;
+  var pr=(el.getAttribute('data-tilt-perspective')||'').trim(),persp='900px';
+  if(/^\\d+(?:\\.\\d+)?$/.test(pr))persp=clamp(parseFloat(pr),200,4000)+'px';
+  else if(/^\\d+(?:\\.\\d+)?(?:px|rem|em|vw|vh)$/.test(pr))persp=pr;
+  return {maxDeg:maxDeg,glare:glare,scale:scale,persp:persp};
+};
+var reset=function(el){
+  if(!el)return;
+  el.removeAttribute('data-gf-tilting');
+  el.style.setProperty('--weft-tilt-rx','0deg');
+  el.style.setProperty('--weft-tilt-ry','0deg');
+};
+var active=null;
+document.addEventListener('pointermove',function(e){
+  var el=e.target&&e.target.closest?e.target.closest('[data-tilt]'):null;
+  if(el!==active){reset(active);active=el;}
+  if(!el)return;
+  var c=cfg(el);if(!c)return;
+  var r=el.getBoundingClientRect();if(r.width<1||r.height<1)return;
+  var px=clamp((e.clientX-r.left)/r.width,0,1),py=clamp((e.clientY-r.top)/r.height,0,1);
+  var rx=((0.5-py)*2*c.maxDeg).toFixed(2)+'deg',ry=((px-0.5)*2*c.maxDeg).toFixed(2)+'deg';
+  el.style.setProperty('--weft-tilt-rx',rx);
+  el.style.setProperty('--weft-tilt-ry',ry);
+  el.style.setProperty('--weft-pointer-x',(px*100).toFixed(1)+'%');
+  el.style.setProperty('--weft-pointer-y',(py*100).toFixed(1)+'%');
+  el.style.setProperty('--weft-tilt-scale',String(c.scale));
+  el.style.setProperty('--weft-tilt-perspective',c.persp);
+  el.style.setProperty('--weft-tilt-glare',String(c.glare));
+  el.setAttribute('data-gf-tilting','');
+});
+document.addEventListener('pointerleave',function(){reset(active);active=null;});
+})();`;

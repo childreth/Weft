@@ -4,6 +4,9 @@ import { SMALL_TOOLS, profileFor, selectionParts, smallSelection, smallSystemPro
 describe('prompt profiles', () => {
   it('gives models built for Weft the small profile, unless asked otherwise', () => {
     expect(profileFor('weft-fix:270m')).toBe('small');
+    expect(profileFor('thepickledegg/weft-fix-qwen35:latest')).toBe('small');
+    expect(profileFor('hf.co/Thepickledegg/Weft-Fix-GGUF:Q4_K_M')).toBe('small');
+    expect(profileFor('my-weft:latest')).toBe('full');
     expect(profileFor('qwen3.8:27b-mlx')).toBe('full');
     expect(profileFor('qwen3.8:27b-mlx', 'small')).toBe('small');
     expect(profileFor('weft-fix:270m', 'full')).toBe('full');

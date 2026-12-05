@@ -17,8 +17,8 @@ import { TEXT_ROLES } from '@weft/core';
 export type ProfileName = 'full' | 'small';
 export const PROFILE_NAMES: readonly ProfileName[] = ['full', 'small'];
 
-/** A model you built for Weft (`ollama create weft-…`) gets the small profile unless a request says otherwise. */
-export const TUNED_MODEL = /^weft-/;
+/** A model you built for Weft (`weft-…`, `user/weft-…`, or `hf.co/user/weft-…`) gets the small profile unless a request says otherwise. */
+export const TUNED_MODEL = /(?:^|\/)weft-/i;
 
 export function profileFor(model: string, requested?: string): ProfileName {
   if (requested === 'full' || requested === 'small') return requested;

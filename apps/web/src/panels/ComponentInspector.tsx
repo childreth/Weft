@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   STYLE_PROPS,
+  VOID_TAGS,
   componentPropSpecs,
+  componentSlots,
+  defaultSlotName,
   getStyleMeta,
   type PropSpec,
   type SceneNode,
@@ -38,6 +41,7 @@ function propTargetSummary(spec: PropSpec): string {
 export function MainComponentSection({ node }: { node: SceneNode }) {
   const version = useComponentVersion(node.id);
   const specs = useMemo(() => componentPropSpecs(node.id, sceneLookup), [node.id, version]);
+  const slots = useMemo(() => componentSlots(node.id, sceneLookup), [node.id, version]);
   const instances = instanceCountOf(node.id);
   const entries = Object.entries(specs);
 
@@ -71,8 +75,14 @@ export function MainComponentSection({ node }: { node: SceneNode }) {
           Remove
         </button>
       </div>
-      {entries.length > 0 && (
+      {(entries.length > 0 || slots.length > 0) && (
         <div className="gf-prop-summary" data-testid="component-prop-summary">
+          {slots.map((slot) => (
+            <div key={`slot:${slot}`} className="gf-prop-summary-row" title={`Slot "${slot}": instances can place children here`}>
+              <span className="gf-prop-chip">⊞ {slot}</span>
+              <span className="gf-prop-target">slot</span>
+            </div>
+          ))}
           {entries.map(([name, spec]) => (
             <div key={name} className="gf-prop-summary-row" title={`Sets ${propTargetSummary(spec)}`}>
               <span className="gf-prop-chip">◆ {name}</span>
@@ -142,9 +152,12 @@ export function PropBindingsSection({ node, componentId }: { node: SceneNode; co
     () => new Set(Object.keys(componentPropSpecs(componentId, sceneLookup))),
     [componentId, version],
   );
+  const existingSlots = useMemo(() => new Set(componentSlots(componentId, sceneLookup)), [componentId, version]);
   const [addingAttr, setAddingAttr] = useState(false);
   const [attrDraft, setAttrDraft] = useState('');
 
+  const canBeSlot = node.type === 'frame' && !VOID_TAGS.has(node.tag);
+  const boundSlot = node.bind?.slot;
   const styleBindings = Object.entries(node.bind?.styles ?? {}) as Array<[StyleProp, string]>;
   const attrBindings = Object.entries(node.bind?.attributes ?? {});
   const unboundStyles = STYLE_PROPS.filter((p) => !node.bind?.styles?.[p]);
@@ -188,6 +201,47 @@ export function PropBindingsSection({ node, componentId }: { node: SceneNode; co
         </div>
       }
     >
+      {canBeSlot && (
+        <div className="gf-bind-row" data-testid="bind-slot-row">
+          <span className="gf-row-label" title="Allow instances to place their own children inside this frame">
+            Slot
+          </span>
+          <CommitInput
+            label="Slot name"
+            value={boundSlot ?? ''}
+            placeholder="Not a slot"
+            onCommit={(next) => {
+              const trimmed = next.trim();
+              run(() => doc.updateNode(node.id, { bind: { slot: trimmed || null } }));
+            }}
+          />
+          {boundSlot ? (
+            <button
+              type="button"
+              className="gf-icon-btn"
+              aria-label="Remove slot"
+              title="Stop being a slot"
+              onClick={() => run(() => doc.updateNode(node.id, { bind: { slot: null } }))}
+            >
+              ×
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="gf-badge gf-badge-bind"
+              data-testid="make-slot-btn"
+              title="Mark this frame as a slot instances can fill with children"
+              onClick={() => {
+                const name = existingSlots.size === 0 ? 'children' : suggestPropName(node.name, existingSlots);
+                run(() => doc.updateNode(node.id, { bind: { slot: name } }));
+              }}
+            >
+              Slot
+            </button>
+          )}
+        </div>
+      )}
+
       {addingAttr && (
         <div className="gf-bind-attr-form">
           <input
@@ -219,7 +273,7 @@ export function PropBindingsSection({ node, componentId }: { node: SceneNode; co
         </div>
       )}
 
-      {styleBindings.length === 0 && attrBindings.length === 0 && !addingAttr && (
+      {styleBindings.length === 0 && attrBindings.length === 0 && !addingAttr && !canBeSlot && (
         <p className="gf-empty">No style or attribute bindings</p>
       )}
 
@@ -395,6 +449,11 @@ export function InstancePropsSection({ node }: { node: SceneNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [component?.id, component?.component, compVersion],
   );
+  const slots = useMemo(
+    () => (component?.component ? componentSlots(component.id, sceneLookup) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [component?.id, component?.component, compVersion],
+  );
 
   useEffect(() => {
     if (!focusedProp) return;
@@ -433,10 +492,20 @@ export function InstancePropsSection({ node }: { node: SceneNode }) {
         </button>
       </div>
 
+      {slots.length > 0 && (
+        <p className="gf-meta gf-comp-meta" data-testid="instance-slots-info" title="Add, paste, or drag layers inside this instance to fill its slots">
+          Slots: {slots.join(', ')}
+        </p>
+      )}
+
       {!component?.component ? (
         <p className="gf-empty">Its component is missing. Detach to edit these layers directly.</p>
       ) : entries.length === 0 ? (
-        <p className="gf-empty">No props yet. Select a layer inside {component.name} to bind text, styles, or attributes.</p>
+        <p className="gf-empty">
+          {slots.length > 0
+            ? `No value props yet. Add or drag layers inside this instance to fill ${slots.join(', ')}.`
+            : `No props yet. Select a layer inside ${component.name} to bind text, styles, or attributes.`}
+        </p>
       ) : (
         entries.map(([name, spec]) => {
           const override = instance.props[name];
@@ -512,5 +581,41 @@ export function InstancePropsSection({ node }: { node: SceneNode }) {
       )}
       </div>
     </Section>
+  );
+}
+
+/** Shown in the Layer section for a direct child of a multi-slot instance so the user can pick which slot it fills. */
+export function ChildSlotRow({ node }: { node: SceneNode }) {
+  const parent = useNode(node.parentId ?? '');
+  const compId = parent?.instance?.component ?? '';
+  const compVersion = useComponentVersion(compId);
+  const slots = useMemo(
+    () => (compId ? componentSlots(compId, sceneLookup) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [compId, compVersion],
+  );
+  if (!parent?.instance || (slots.length <= 1 && !node.slot)) return null;
+  const fallback = defaultSlotName(slots) ?? '';
+  const current = node.slot && slots.includes(node.slot) ? node.slot : fallback;
+  return (
+    <Row label="Slot">
+      <select
+        className="gf-input"
+        aria-label="Target slot"
+        data-testid="child-slot-select"
+        value={current}
+        title="Which slot of the parent component instance this layer fills"
+        onChange={(e) => {
+          const next = e.target.value;
+          run(() => doc.updateNode(node.id, { slot: next === fallback ? null : next }));
+        }}
+      >
+        {slots.map((s) => (
+          <option key={s} value={s}>
+            {s === fallback ? `${s} (default)` : s}
+          </option>
+        ))}
+      </select>
+    </Row>
   );
 }

@@ -1,6 +1,6 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ARTBOARD_RESET_CSS, compileBreakpointCSS, compileStateCSS, compileTokensCSS, expandTree, flattenTree, type SceneNode, type TokenSet } from '@weft/core';
+import { ARTBOARD_RESET_CSS, TILT_CSS, compileBreakpointCSS, compileStateCSS, compileTokensCSS, expandTree, flattenTree, type SceneNode, type TokenSet } from '@weft/core';
 import { scene, useNode, useOverrideVersion } from '../editor/editor';
 import { useEditor } from '../editor/store';
 import { installBehaviors } from './behaviors';
@@ -14,11 +14,13 @@ const ARTBOARD_BASE_CSS = `
 :host { display: block; width: 100%; height: 100%; overflow: hidden; user-select: none; container: artboard / inline-size; color-scheme: normal; contain: layout style paint; }
 :host > * { --gf-zoom: 1; }
 :host([data-interact]) { user-select: auto; }
+:host([data-interact][data-tilt-root]) { overflow: visible; contain: none; }
 /* Popovers and dialogs open inside the artboard (layout containment makes the host their containing block), not in the browser's top layer. */
 [data-gf-open] { display: block; z-index: 1000; }
 dialog[data-gf-open] { position: fixed; inset: 0; max-width: calc(100% - 2em); max-height: calc(100% - 2em); overflow: auto; }
 dialog[data-gf-open='modal'], [popover][data-gf-open='modal'] { box-shadow: 0 0 0 100vmax rgb(0 0 0 / 0.4); }
 ${ARTBOARD_RESET_CSS}
+${TILT_CSS}
 [contenteditable] { user-select: text; cursor: text; outline: none; min-height: 1lh; min-width: 1ch; }
 `;
 
@@ -119,7 +121,13 @@ export const Artboard = memo(function Artboard({ id }: { id: string }) {
       >
         {interacting ? 'Interacting' : 'Interact'}
       </button>
-      <div className="gf-artboard-host" ref={hostRef} data-testid={`artboard-${id}`} data-interact={interacting || undefined} />
+      <div
+        className="gf-artboard-host"
+        ref={hostRef}
+        data-testid={`artboard-${id}`}
+        data-interact={interacting || undefined}
+        data-tilt-root={node.attributes['data-tilt'] !== undefined || undefined}
+      />
       {!hug && root && <ClipMarker root={root} />}
       {root &&
         createPortal(

@@ -1,4 +1,5 @@
-import { VOID_TAGS, type SceneNode } from '@weft/core';
+import type { SceneNode } from '@weft/core';
+import { canHoldChildren } from '../editor/components';
 import { scene } from '../editor/editor';
 import type { Box } from './SelectionOverlay';
 import { nodeElements } from './elements';
@@ -14,10 +15,7 @@ export interface DropTarget {
 /** Near the edge of a container hit on its own padding (screen px, capped at a quarter of its size), a drop goes beside it rather than inside. */
 const EDGE_BAND = 10;
 
-const isLeaf = (id: string) => {
-  const node = scene.nodes.get(id);
-  return !node || node.type === 'text' || VOID_TAGS.has(node.tag) || !!node.instance;
-};
+const isLeaf = (id: string) => !canHoldChildren(scene.nodes.get(id));
 
 const rectOf = (id: string): DOMRect | null => {
   const r = nodeElements.get(id)?.getBoundingClientRect();

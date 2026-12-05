@@ -431,7 +431,7 @@ body {
 .gf-artboard-host {
   width: 100%;
   height: 100%;
-  box-shadow: 0 0 0 calc(1px / var(--gf-zoom)) rgb(0 0 0 / 0.4), 0 calc(4px / var(--gf-zoom)) calc(24px / var(--gf-zoom)) rgb(0 0 0 / 0.35);
+  box-shadow: 0 calc(4px / var(--gf-zoom)) calc(24px / var(--gf-zoom)) rgb(0 0 0 / 0.35);
 }
 .gf-artboard-label {
   position: absolute;
@@ -465,6 +465,7 @@ body {
 .gf-artboard-interact:hover { color: var(--ui-text); }
 .gf-artboard-interact[aria-pressed='true'] { color: var(--ui-on-accent, #fff); background: var(--ui-accent); border-color: var(--ui-accent); }
 .gf-artboard[data-interact] > .gf-artboard-host { outline: calc(2px / var(--gf-zoom)) solid var(--ui-accent); }
+.gf-artboard[data-interact] > .gf-artboard-host[data-tilt-root] { box-shadow: none; outline: none; }
 /* Fixed-height artboard whose content overflows: fade plus a dashed edge at the clip line. */
 .gf-artboard-clipped {
   position: absolute;
