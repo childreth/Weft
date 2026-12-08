@@ -3,6 +3,7 @@ import type { SceneNode, StorybookArgType, StorybookArgValue } from '@weft/core'
 import {
   fetchStoryMeta,
   refreshStorybookSnapshot,
+  setStorybookLive,
   switchStorybookStory,
   updateStorybookArgs,
   useStorybookCatalog,
@@ -169,6 +170,21 @@ export function StorybookPropsSection({ node }: { node: SceneNode }) {
           </Row>
         );
       })}
+
+      <Row label="Interact">
+        <label
+          className="gf-sb-check"
+          title="Use live Storybook iframe in Interact mode for JS-driven menus, dialogs, or framework state (otherwise renders directly in Shadow DOM)"
+        >
+          <input
+            type="checkbox"
+            aria-label="Live JS iframe"
+            checked={Boolean(sb.live)}
+            onChange={(e) => setStorybookLive(node.id, e.target.checked)}
+          />
+          <span>Live JS iframe</span>
+        </label>
+      </Row>
 
       <div className="gf-presets">
         {url && (

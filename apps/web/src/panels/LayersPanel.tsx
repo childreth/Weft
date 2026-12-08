@@ -7,6 +7,7 @@ import {
   disconnectStorybook,
   insertStorybookComponent,
   loadStorybookIndex,
+  refreshAllStorybookSnapshots,
   useStorybookCatalog,
   useStorybookUrl,
 } from '../editor/storybook';
@@ -407,9 +408,12 @@ function StorybookBrowser() {
             <button
               type="button"
               className="gf-sb-icon-btn"
-              title="Refresh Storybook index"
+              title="Refresh Storybook index and all layers"
               aria-label="Refresh Storybook"
-              onClick={() => void loadStorybookIndex(savedUrl)}
+              onClick={() => {
+                void loadStorybookIndex(savedUrl);
+                void refreshAllStorybookSnapshots();
+              }}
             >
               ↻
             </button>

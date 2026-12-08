@@ -335,7 +335,14 @@ export async function switchStorybookStory(nodeId: string, story: StorybookStory
   );
 }
 
-/** Forces a fresh 2× PNG snapshot capture from Storybook for `nodeId`. */
+/** Toggles whether a Storybook layer uses the live iframe in Interact mode (for JS-stateful widgets) instead of Shadow DOM. */
+export function setStorybookLive(nodeId: string, live: boolean): void {
+  const node = scene.nodes.get(nodeId);
+  if (!node?.storybook) return;
+  run(() => doc.updateNode(nodeId, { storybook: { live } }));
+}
+
+/** Forces a fresh snapshot capture (Shadow DOM + 2× PNG) from Storybook for `nodeId`. */
 export async function refreshStorybookSnapshot(nodeId: string): Promise<void> {
   const node = scene.nodes.get(nodeId);
   const url = doc.getStorybookUrl() ?? catalog.url;
@@ -343,4 +350,21 @@ export async function refreshStorybookSnapshot(nodeId: string): Promise<void> {
   const { width, fillWidth } = captureSizeFor(nodeId);
   const { snapshot } = await renderStorySnapshot(url, node.storybook.storyId, node.storybook.args, width, true, fillWidth);
   doc.updateNode(nodeId, { storybook: { snapshot } });
+}
+
+/** Refreshes every Storybook layer in the document from the connected Storybook server. */
+export async function refreshAllStorybookSnapshots(): Promise<number> {
+  const url = doc.getStorybookUrl() ?? catalog.url;
+  if (!url) return 0;
+  const sbNodes = [...scene.nodes.values()].filter((n) => Boolean(n.storybook));
+  let updated = 0;
+  for (const node of sbNodes) {
+    try {
+      await refreshStorybookSnapshot(node.id);
+      updated += 1;
+    } catch {
+      // Keep refreshing remaining layers if one story fails.
+    }
+  }
+  return updated;
 }

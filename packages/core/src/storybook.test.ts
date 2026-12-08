@@ -4,6 +4,9 @@ import {
   assetNamesIn,
   encodeStorybookArgs,
   exportArtboardHTML,
+  mergeStorybookGlobalCss,
+  sanitizeStorybookCss,
+  sanitizeStorybookHtml,
   storybookIframeUrl,
   storybookUrlIssue,
 } from './index';
@@ -84,5 +87,53 @@ describe('storybook components in core', () => {
       title: 'Components/Badge',
       args: {},
     });
+  });
+
+  it('sanitizes HTML/CSS snapshots, orders @import first in globalCss, and exports Declarative Shadow DOM', () => {
+    expect(sanitizeStorybookHtml('<button onclick="alert(1)">Hi</button><script>evil()</script><a href="javascript:x">x</a>')).toBe(
+      '<button>Hi</button><a href="#">x</a>',
+    );
+    expect(sanitizeStorybookCss('body { background: url(javascript:x); }</style><script>')).not.toContain('</style>');
+    expect(
+      mergeStorybookGlobalCss([
+        '@property --x { syntax: "*"; inherits: false; }\n@import url("https://fonts.example/a.css");',
+        '@import url("https://fonts.example/a.css");\n@font-face { font-family: Test; }',
+      ]),
+    ).toBe(
+      '@import url("https://fonts.example/a.css");\n@property --x { syntax: "*"; inherits: false; }\n@font-face { font-family: Test; }',
+    );
+
+    const doc = new GridDocument();
+    const board = doc.createNode({ type: 'frame', name: 'Page', frame: { x: 0, y: 0, width: 640, height: 400 } });
+    const id = doc.createNode({
+      type: 'frame',
+      name: 'Input',
+      parentId: board,
+      styles: { width: '100%' },
+      storybook: {
+        storyId: 'ui-input--default',
+        args: { placeholder: 'Email' },
+        snapshot: {
+          src: `asset:${SAMPLE_HASH}.png`,
+          width: 320,
+          height: 36,
+          html: '<input placeholder="Email" onclick="bad()" />',
+          css: ':host { display: block; } input { border: 1px solid #ccc; }',
+          globalCss: '@import url("https://fonts.example/g.css");\n@property --tw-ring { syntax: "*"; inherits: false; }',
+        },
+      },
+    });
+    expect(doc.getNode(id)!.storybook!.snapshot!.html).toBe('<input placeholder="Email" />');
+
+    const exported = exportArtboardHTML(doc, board);
+    expect(exported).toContain('<template shadowrootmode="open">');
+    expect(exported).toContain('<div class="weft-sb-root"><input placeholder="Email" /></div>');
+    expect(exported).toContain('.weft-sb-root > * { width: 100% !important');
+    expect(exported.indexOf('@import url("https://fonts.example/g.css");')).toBeLessThan(exported.indexOf('@property --tw-ring'));
+
+    doc.updateNode(id, { storybook: { live: true } });
+    expect(doc.getNode(id)!.storybook!.live).toBe(true);
+    doc.updateNode(id, { storybook: { live: false } });
+    expect(doc.getNode(id)!.storybook!.live).toBeUndefined();
   });
 });

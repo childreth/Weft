@@ -170,6 +170,18 @@ describe('Storybook bridge and MCP tools', () => {
     expect(firstSnap.src).toMatch(/^asset:[0-9a-f]{64}\.png$/);
     expect(firstSnap.width).toBeGreaterThan(50);
     expect(firstSnap.height).toBeGreaterThan(20);
+    expect(firstSnap.html).toContain('Deploy Now');
+    expect(firstSnap.css).toContain(':host');
+
+    // get_canvas strips large snapshot HTML/CSS so LLM tool calls stay lean.
+    const canvasRes = (await client.callTool({
+      name: 'get_canvas',
+      arguments: { doc: 'sb', rootId: boardId, detail: 'full' },
+    })) as { isError?: boolean; content: Array<{ text: string }> };
+    expect(canvasRes.isError).not.toBe(true);
+    const canvasText = canvasRes.content[0]!.text;
+    expect(canvasText).toContain('components-button--primary');
+    expect(canvasText).not.toContain('Deploy Now</button>');
 
     // 4. update_nodes changing args re-captures a new snapshot asset.
     const updated = (await client.callTool({

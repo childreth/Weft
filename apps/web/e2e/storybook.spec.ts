@@ -81,16 +81,26 @@ test('Storybook: connect in Components tab, insert 1:1 components, edit props, a
     .poll(() => page.evaluate((id) => window.weft.scene.nodes.get(id)!.storybook!.snapshot!.src, btnId))
     .not.toBe(firstSnapSrc);
 
-  // Screenshot Edit mode with Components panel + 1:1 rendered Storybook cards + Inspector props!
+  // Screenshot Edit mode with Components panel + 1:1 Shadow DOM Storybook cards + Inspector props!
+  const artboard = page.locator(`[data-testid="artboard-${boardId}"]`);
+  // Zero iframes in default Shadow DOM mode!
+  await expect(artboard.locator('iframe')).toHaveCount(0);
+  await expect(artboard.locator(`[data-gf-id="${btnId}"] .weft-sb-host`)).toBeVisible();
+  await expect(artboard.locator(`[data-gf-id="${btnId}"] .weft-sb-host >> button`)).toHaveText('Ship v2.0');
   await page.screenshot({ path: 'test-results/m5-storybook.png' });
 
-  // 4. Turn on Interact mode -> swaps to the live Storybook <iframe> and handles real clicks!
+  // 4. Turn on Interact mode -> stays in Shadow DOM (zero iframes) by default!
   await page.evaluate((id) => window.weft.editor.getState().setInteracting(id, true), boardId);
-  const frameLoc = page.locator(`[data-testid="artboard-${boardId}"]`).locator(`[data-gf-id="${btnId}"] iframe`);
+  await expect(artboard.locator('iframe')).toHaveCount(0);
+  await expect(artboard.locator(`[data-gf-id="${btnId}"] .weft-sb-host >> button`)).toHaveText('Ship v2.0');
+  await page.screenshot({ path: 'test-results/m5-storybook-interact.png' });
+
+  // 5. Opt in to "Live JS iframe" in Inspector -> swaps to live Storybook iframe and runs click JS!
+  await inspector.getByLabel('Live JS iframe').check();
+  const frameLoc = artboard.locator(`[data-gf-id="${btnId}"] iframe`);
   await expect(frameLoc).toBeVisible();
-  const iframeBtn = page.locator(`[data-testid="artboard-${boardId}"]`).frameLocator(`[data-gf-id="${btnId}"] iframe`).locator('button');
+  const iframeBtn = artboard.frameLocator(`[data-gf-id="${btnId}"] iframe`).locator('button');
   await expect(iframeBtn).toHaveText('Ship v2.0');
   await iframeBtn.click();
   await expect(iframeBtn).toHaveText('Ship v2.0 (1)');
-  await page.screenshot({ path: 'test-results/m5-storybook-interact.png' });
 });

@@ -12,12 +12,18 @@ import { imageSrcIssue } from './assets';
 export type StorybookArgValue = string | number | boolean | null;
 
 export interface StorybookSnapshot {
-  /** Content-addressed PNG stored in Weft's asset store (`asset:<sha256>.png`). */
+  /** Content-addressed PNG stored in Weft's asset store (`asset:<sha256>.png`), kept as fallback. */
   src: string;
   /** Intrinsic CSS width measured from `#storybook-root`. */
   width: number;
   /** Intrinsic CSS height measured from `#storybook-root`. */
   height: number;
+  /** Sanitized component HTML extracted from `#storybook-root` (rendered inside an isolated Shadow Root). */
+  html?: string;
+  /** Scoped CSS (matched rules, theme variables, hover/focus states) for the Shadow Root. */
+  css?: string;
+  /** Document-level CSS (`@import`, `@font-face`, `@property`) hoisted once into the outer document. */
+  globalCss?: string;
 }
 
 export interface StorybookRef {
@@ -27,8 +33,10 @@ export interface StorybookRef {
   title?: string;
   /** Component prop overrides (Storybook args). */
   args: Record<string, StorybookArgValue>;
-  /** Last server-captured snapshot so the layer renders 1:1 in Edit mode and offline. */
+  /** Last server-captured snapshot so the layer renders 1:1 in Edit mode, Interact mode, and offline. */
   snapshot?: StorybookSnapshot;
+  /** When true, Interact mode loads Storybook's live iframe instead of the Shadow DOM snapshot (for JS-stateful widgets). */
+  live?: boolean;
 }
 
 export interface StorybookInput {
@@ -36,6 +44,7 @@ export interface StorybookInput {
   title?: string;
   args?: Record<string, StorybookArgValue>;
   snapshot?: StorybookSnapshot;
+  live?: boolean;
 }
 
 export interface StorybookPatch {
@@ -44,6 +53,7 @@ export interface StorybookPatch {
   /** Merged per key; `null` clears an override back to the story's default arg. */
   args?: Record<string, StorybookArgValue | null>;
   snapshot?: StorybookSnapshot | null;
+  live?: boolean;
 }
 
 /** One story entry from Storybook's `/index.json`. */
@@ -76,6 +86,44 @@ const STORY_ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,200}$/;
 const ARG_KEY = /^[a-zA-Z_$][a-zA-Z0-9_$.-]{0,80}$/;
 const MAX_ARGS = 64;
 const MAX_ARG_STRING = 2000;
+export const MAX_SNAPSHOT_HTML_CHARS = 100_000;
+export const MAX_SNAPSHOT_CSS_CHARS = 150_000;
+
+/** Strips active scripts, embedded frames, inline `on*` handlers, and `javascript:` URLs from snapshot HTML. */
+export function sanitizeStorybookHtml(raw: string): string {
+  return raw
+    .replace(/<(script|noscript|iframe|object|embed)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/<(script|noscript|iframe|object|embed)\b[^>]*\/?>/gi, '')
+    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/(\b(?:href|src|action|formaction)\s*=\s*["'])\s*javascript:[^"']*(["'])/gi, '$1#$2');
+}
+
+/** Prevents `<style>` tag breakout and strips `javascript:` inside CSS `url(...)`. */
+export function sanitizeStorybookCss(raw: string): string {
+  return raw
+    .replace(/<\/style/gi, '<\\/style')
+    .replace(/url\(\s*(['"]?)\s*javascript:[^)]*\)/gi, 'url()');
+}
+
+/**
+ * Deduplicates and merges document-level Storybook CSS (`@import`, `@font-face`, `@property`),
+ * always placing `@import` statements first as required by CSS syntax.
+ */
+export function mergeStorybookGlobalCss(chunks: Iterable<string | undefined>): string {
+  const imports = new Set<string>();
+  const other = new Set<string>();
+  for (const chunk of chunks) {
+    if (!chunk) continue;
+    const clean = sanitizeStorybookCss(chunk);
+    for (const line of clean.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      if (/^@import\b/i.test(trimmed)) imports.add(trimmed);
+      else other.add(trimmed);
+    }
+  }
+  return [...imports, ...other].join('\n');
+}
 
 /** Normalizes a Storybook base URL (trims whitespace and trailing slashes). */
 export function normalizeStorybookUrl(raw: string): string {
@@ -122,7 +170,29 @@ function snapshotIssues(snapshot: unknown): string[] {
   if (typeof s.height !== 'number' || !Number.isFinite(s.height) || s.height <= 0 || s.height > 10_000) {
     issues.push('storybook.snapshot.height must be a positive number');
   }
+  if (s.html !== undefined && (typeof s.html !== 'string' || s.html.length > MAX_SNAPSHOT_HTML_CHARS)) {
+    issues.push(`storybook.snapshot.html must be a string (≤ ${MAX_SNAPSHOT_HTML_CHARS} chars)`);
+  }
+  if (s.css !== undefined && (typeof s.css !== 'string' || s.css.length > MAX_SNAPSHOT_CSS_CHARS)) {
+    issues.push(`storybook.snapshot.css must be a string (≤ ${MAX_SNAPSHOT_CSS_CHARS} chars)`);
+  }
+  if (s.globalCss !== undefined && (typeof s.globalCss !== 'string' || s.globalCss.length > MAX_SNAPSHOT_CSS_CHARS)) {
+    issues.push(`storybook.snapshot.globalCss must be a string (≤ ${MAX_SNAPSHOT_CSS_CHARS} chars)`);
+  }
   return issues;
+}
+
+function cleanSnapshot(s: StorybookSnapshot): StorybookSnapshot {
+  const html = typeof s.html === 'string' && s.html.trim() ? sanitizeStorybookHtml(s.html) : undefined;
+  const css = typeof s.css === 'string' && s.css.trim() ? sanitizeStorybookCss(s.css) : undefined;
+  const globalCss = typeof s.globalCss === 'string' && s.globalCss.trim() ? sanitizeStorybookCss(s.globalCss) : undefined;
+  return {
+    src: s.src,
+    width: Math.round(s.width),
+    height: Math.round(s.height),
+    ...(html && css ? { html, css } : {}),
+    ...(html && css && globalCss ? { globalCss } : {}),
+  };
 }
 
 /** Validates a Storybook create input or patch; returns error messages (empty when valid). */
@@ -151,6 +221,9 @@ export function storybookIssues(input: StorybookInput | StorybookPatch, requireS
   if (input.snapshot !== undefined && input.snapshot !== null) {
     issues.push(...snapshotIssues(input.snapshot));
   }
+  if (input.live !== undefined && typeof input.live !== 'boolean') {
+    issues.push('storybook.live must be a boolean');
+  }
   return issues;
 }
 
@@ -164,7 +237,8 @@ export function cleanStorybookRef(input: StorybookInput): StorybookRef {
     storyId: input.storyId,
     ...(input.title ? { title: input.title } : {}),
     args,
-    ...(input.snapshot ? { snapshot: { src: input.snapshot.src, width: Math.round(input.snapshot.width), height: Math.round(input.snapshot.height) } } : {}),
+    ...(input.snapshot ? { snapshot: cleanSnapshot(input.snapshot) } : {}),
+    ...(input.live ? { live: true } : {}),
   };
 }
 
@@ -185,15 +259,17 @@ export function mergeStorybookRef(current: StorybookRef, patch: StorybookPatch):
     patch.snapshot === null
       ? undefined
       : patch.snapshot
-        ? { src: patch.snapshot.src, width: Math.round(patch.snapshot.width), height: Math.round(patch.snapshot.height) }
+        ? cleanSnapshot(patch.snapshot)
         : switched
           ? undefined
           : current.snapshot;
+  const live = patch.live !== undefined ? patch.live : current.live;
   return {
     storyId,
     ...(title ? { title } : {}),
     args,
     ...(snapshot ? { snapshot } : {}),
+    ...(live ? { live: true } : {}),
   };
 }
 

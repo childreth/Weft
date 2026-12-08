@@ -435,6 +435,7 @@ export function readNode(y: YNode): SceneNode {
       ...(sb.title ? { title: sb.title } : {}),
       args: { ...(sb.args ?? {}) },
       ...(sb.snapshot ? { snapshot: { ...sb.snapshot } } : {}),
+      ...(sb.live ? { live: true } : {}),
     };
   }
   const slot = y.get('slot');

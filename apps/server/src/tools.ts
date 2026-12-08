@@ -262,6 +262,7 @@ const nodeSpec: z.ZodType<NodeSpecInput> = z.lazy(() =>
       })
         .optional()
         .describe('Auto-captured from the connected Storybook server when omitted'),
+      live: z.boolean().optional().describe('Set true only for JS-stateful widgets (menus, dialogs, popovers) to use a live iframe in Interact mode instead of Shadow DOM'),
     })
       .optional()
       .describe('Places a real Storybook component on the canvas; Weft captures a 2× PNG snapshot automatically when Storybook is connected'),
@@ -314,12 +315,20 @@ type NodeLookup = { getNode(id: string): { tag: string } | undefined };
  */
 const shownTag = (tree: SceneTree, nodes: NodeLookup): string => (tree.instance ? (nodes.getNode(tree.instance.component)?.tag ?? tree.tag) : tree.tag);
 
+const compactStorybook = (sb: NonNullable<SceneTree['storybook']>) => ({
+  storyId: sb.storyId,
+  ...(sb.title ? { title: sb.title } : {}),
+  args: sb.args,
+  ...(sb.live ? { live: true } : {}),
+  ...(sb.snapshot ? { snapshot: { src: sb.snapshot.src, width: sb.snapshot.width, height: sb.snapshot.height } } : {}),
+});
+
 /** What makes a node a component, a bound layer, an instance, or a Storybook component. */
 const componentFields = (tree: SceneTree): Record<string, unknown> => ({
   ...(tree.component && { component: true }),
   ...(tree.bind && { bind: tree.bind }),
   ...(tree.instance && { instance: tree.instance }),
-  ...(tree.storybook && { storybook: tree.storybook }),
+  ...(tree.storybook && { storybook: compactStorybook(tree.storybook) }),
   ...(tree.slot && { slot: tree.slot }),
 });
 
@@ -1141,6 +1150,7 @@ export function createMcpServer(
                 title: z.string().nullable().optional(),
                 args: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])).optional(),
                 snapshot: strictObject({ src: z.string(), width: z.number(), height: z.number() }).nullable().optional(),
+                live: z.boolean().optional(),
               })
                 .nullable()
                 .optional()
@@ -1160,7 +1170,10 @@ export function createMcpServer(
             const existingNode = room.doc.getNode(u.id);
             const current = existingNode?.storybook;
             const widthChanged = current && u.styles?.width !== undefined && u.styles.width !== existingNode?.styles.width;
-            if ((!u.storybook || u.storybook.snapshot !== undefined) && !widthChanged) continue;
+            const storyOrArgsChanged = Boolean(
+              u.storybook && u.storybook.snapshot === undefined && (u.storybook.storyId !== undefined || u.storybook.args !== undefined),
+            );
+            if (!storyOrArgsChanged && !widthChanged) continue;
             const merged = u.storybook
               ? current
                 ? mergeStorybookRef(current, u.storybook as StorybookPatch)
@@ -1952,7 +1965,7 @@ export function createMcpServer(
               name: entry?.name ?? 'Default',
               argTypes: rendered.argTypes,
               initialArgs: rendered.initialArgs,
-              snapshot: rendered.snapshot,
+              snapshot: { src: rendered.snapshot.src, width: rendered.snapshot.width, height: rendered.snapshot.height },
             },
             example: {
               type: 'frame',
