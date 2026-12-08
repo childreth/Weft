@@ -148,16 +148,15 @@ export const TILT_CSS = `
   z-index: 999;
   opacity: 0;
   transition: opacity 220ms ease;
-  mix-blend-mode: overlay;
   background: radial-gradient(circle at var(--weft-pointer-x) var(--weft-pointer-y), rgba(255, 255, 255, var(--weft-tilt-glare)) 0%, rgba(255, 255, 255, 0) 65%);
 }
 [data-tilt][data-gf-tilting] {
-  transform: perspective(var(--weft-tilt-perspective)) rotateX(var(--weft-tilt-rx)) rotateY(var(--weft-tilt-ry)) scale(var(--weft-tilt-scale));
-  transition: transform 60ms linear;
+  transform: perspective(var(--weft-tilt-perspective)) rotateX(var(--weft-tilt-rx)) rotateY(var(--weft-tilt-ry)) scale(var(--weft-tilt-scale)) !important;
+  transition: transform 60ms linear !important;
 }
 [data-tilt-glare][data-gf-tilting]::after { opacity: 1; }
 @media (prefers-reduced-motion: reduce) {
-  [data-tilt][data-gf-tilting] { transform: none; }
+  [data-tilt][data-gf-tilting] { transform: none !important; }
 }
 `.trim();
 
