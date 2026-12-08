@@ -29,9 +29,9 @@ function hasDescendantComponent(id: string): boolean {
   return false;
 }
 
-/** True when `node` can hold child layers (a non-void frame, or an instance whose component declares at least one slot). */
+/** True when `node` can hold child layers (a non-void frame, not a Storybook component, or an instance whose component declares at least one slot). */
 export function canHoldChildren(node: SceneNode | undefined): boolean {
-  if (!node || node.type !== 'frame' || VOID_TAGS.has(node.tag)) return false;
+  if (!node || node.type !== 'frame' || VOID_TAGS.has(node.tag) || node.storybook) return false;
   if (!node.instance) return true;
   return componentSlots(node.instance.component, sceneLookup).length > 0;
 }
@@ -39,7 +39,7 @@ export function canHoldChildren(node: SceneNode | undefined): boolean {
 /** True when `id` can be marked as a main component without violating core rules. */
 export function canCreateComponent(id: string): boolean {
   const node = scene.nodes.get(id);
-  if (!node || node.parentId === null || node.component || node.instance) return false;
+  if (!node || node.parentId === null || node.component || node.instance || node.storybook) return false;
   if (enclosingComponent(node.parentId, sceneLookup) !== null) return false;
   return !hasDescendantComponent(id);
 }

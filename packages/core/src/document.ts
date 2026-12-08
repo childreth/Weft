@@ -10,6 +10,16 @@ import { flattenTokens, mergeTokenGroups, resolvedTokenValues, type TokenGroup, 
 import { ASSET_NAME, MAX_IMAGE_BYTES, altIssue, imageSrcIssue, loadableSrc, modelSrcIssue } from './assets';
 import { scene3DIssue } from './scene3d';
 import {
+  cleanStorybookRef,
+  mergeStorybookRef,
+  normalizeStorybookUrl,
+  storybookIssues,
+  storybookUrlIssue,
+  type StorybookInput,
+  type StorybookPatch,
+  type StorybookRef,
+} from './storybook';
+import {
   MAX_PROP_VALUE_LENGTH,
   PROP_NAME,
   bindIssues,
@@ -100,6 +110,8 @@ export interface CreateNodeInput {
   bind?: NodeBindings;
   /** Makes the new frame an instance of a component; props left out show the component's own values. */
   instance?: { component: string; props?: Record<string, string> };
+  /** Makes the new frame a Storybook component backed by a running Storybook story + cached snapshot. */
+  storybook?: StorybookInput;
   /** On a direct child of an instance: which named slot of the component it fills (omitted = default slot). */
   slot?: string;
 }
@@ -131,6 +143,8 @@ export interface NodePatch {
    * A component turns an ordinary layer into an instance of it, in place (`convertToInstance`).
    */
   instance?: null | { component: string; props?: Readonly<Record<string, string>> };
+  /** Updates a Storybook component's storyId, args (merged), or snapshot; null removes the Storybook link. */
+  storybook?: StorybookPatch | null;
   /** On a direct child of an instance: which named slot it fills; null resets to the default slot. */
   slot?: string | null;
 }
@@ -145,6 +159,8 @@ export interface Snapshot {
   tokens?: Record<string, string>;
   /** The document's themes: token overrides by path, by theme name (absent in older snapshots). */
   themes?: Record<string, Record<string, string>>;
+  /** Connected Storybook server URL for this document (absent when none is configured). */
+  storybookUrl?: string;
   /**
    * The images its layers use, base64 by asset name (`<sha256>.<ext>`). Only in
    * files saved from the editor; the server keeps assets beside its documents.
@@ -231,7 +247,8 @@ function checkLayerShapes(nodes: readonly unknown[], where: string, maxNodes: nu
       !record(n.frame) ||
       !record(n.bind) ||
       (n.component !== undefined && typeof n.component !== 'boolean') ||
-      !(n.instance === undefined || (record(n.instance) && typeof n.instance.component === 'string' && record(n.instance.props)))
+      !(n.instance === undefined || (record(n.instance) && typeof n.instance.component === 'string' && record(n.instance.props))) ||
+      !(n.storybook === undefined || (record(n.storybook) && typeof n.storybook.storyId === 'string' && record(n.storybook.args)))
     ) {
       throw new GridError(`Malformed layers ${where}`);
     }
@@ -411,6 +428,15 @@ export function readNode(y: YNode): SceneNode {
   if (typeof component === 'string') {
     node.instance = { component, props: ((y.get('props') as Y.Map<string> | undefined)?.toJSON() as Record<string, string> | undefined) ?? {} };
   }
+  const sb = y.get('storybook') as StorybookRef | undefined;
+  if (sb && typeof sb.storyId === 'string') {
+    node.storybook = {
+      storyId: sb.storyId,
+      ...(sb.title ? { title: sb.title } : {}),
+      args: { ...(sb.args ?? {}) },
+      ...(sb.snapshot ? { snapshot: { ...sb.snapshot } } : {}),
+    };
+  }
   const slot = y.get('slot');
   if (typeof slot === 'string') node.slot = slot;
   return node;
@@ -584,6 +610,7 @@ export interface TreeInput {
   component?: boolean;
   bind?: NodeBindingsPatch;
   instance?: unknown;
+  storybook?: StorybookInput;
   slot?: string | null;
   children?: readonly TreeInput[];
 }
@@ -615,7 +642,15 @@ export function treeIssues(nodes: readonly TreeInput[], path = 'nodes'): string[
     if (node.instance) {
       if (node.type !== 'frame') add(['An instance is a frame: its text comes from its component, through props']);
       if (node.component) add(["A layer can't be both a component and an instance"]);
+      if (node.storybook) add(["A layer can't be both a Weft instance and a Storybook component"]);
       children.forEach((child, i) => visit(child, `${at}.children[${i}]`));
+      return;
+    }
+    if (node.storybook) {
+      if (node.type !== 'frame') add(['A Storybook component must be a frame']);
+      if (node.component) add(["A Storybook component can't also be a Weft main component"]);
+      add(storybookIssues(node.storybook, true));
+      if (children.length) add(['A Storybook component cannot contain child layers yet']);
       return;
     }
     if (children.length && (node.type === 'text' || VOID_TAGS.has(tag))) {
@@ -729,6 +764,8 @@ export class GridDocument {
   readonly tokens: Y.Map<string>;
   /** The document's themes: token overrides (path → value) by theme name. */
   readonly themes: Y.Map<Record<string, string>>;
+  /** Document-level settings (e.g. connected `storybookUrl`). */
+  readonly settings: Y.Map<string>;
 
   constructor(ydoc: Y.Doc = new Y.Doc()) {
     this.ydoc = ydoc;
@@ -736,11 +773,28 @@ export class GridDocument {
     this.fonts = ydoc.getMap<DocumentFont>('fonts');
     this.tokens = ydoc.getMap<string>('tokens');
     this.themes = ydoc.getMap<Record<string, string>>('themes');
+    this.settings = ydoc.getMap<string>('settings');
   }
 
   /** The Yjs types a per-user undo stack should track. */
   get undoScope(): Y.AbstractType<any>[] {
     return [this.nodes, this.fonts, this.tokens, this.themes];
+  }
+
+  getStorybookUrl(): string | null {
+    return this.settings.get('storybookUrl') ?? null;
+  }
+
+  setStorybookUrl(url: string | null, origin: Origin = ORIGIN_LOCAL): string | null {
+    if (url === null || !url.trim()) {
+      this.transact(() => this.settings.delete('storybookUrl'), origin);
+      return null;
+    }
+    const issue = storybookUrlIssue(url);
+    if (issue) throw new GridError(issue);
+    const normalized = normalizeStorybookUrl(url);
+    this.transact(() => this.settings.set('storybookUrl', normalized), origin);
+    return normalized;
   }
 
   getTokens(): Record<string, string> {
@@ -1231,6 +1285,14 @@ export class GridDocument {
         componentIssues.push(...(parentId === null ? ['An instance goes inside an artboard'] : this.instanceIssues(input.instance, parentId, scene)));
       } else componentIssues.push(...this.componentPlaceIssues(parentId, scene));
     }
+    const sbIssues: string[] = [];
+    if (input.storybook) {
+      if (input.type !== 'frame') sbIssues.push('A Storybook component must be a frame');
+      if (parentId === null) sbIssues.push('A Storybook component goes inside an artboard');
+      if (input.component) sbIssues.push("A Storybook component can't also be a Weft main component");
+      if (input.instance) sbIssues.push("A layer can't be both a Weft instance and a Storybook component");
+      sbIssues.push(...storybookIssues(input.storybook, true));
+    }
     const slotIssues: string[] = [];
     if (input.slot !== undefined) {
       const badSlot = slotNameIssue(input.slot);
@@ -1253,6 +1315,7 @@ export class GridDocument {
       ...(input.theme !== undefined ? [this.themeIssue(input.type, input.theme) ?? []].flat() : []),
       ...(input.bind ? bindIssues(input.type, input.bind, tag) : []),
       ...componentIssues,
+      ...sbIssues,
       ...slotIssues,
     ]);
     const id = input.id ?? createId(input.type === 'text' ? 't' : 'f');
@@ -1283,6 +1346,7 @@ export class GridDocument {
       const bind = cleanBindings(input.bind);
       if (bind) y.set('bind', bind);
       if (input.instance) writeInstance(y, input.instance.component, input.instance.props ?? {});
+      if (input.storybook) y.set('storybook', cleanStorybookRef(input.storybook));
       if (input.slot !== undefined) y.set('slot', input.slot);
     }, origin);
     return id;
@@ -1331,6 +1395,18 @@ export class GridDocument {
       if (badSlot) slotPatchIssues.push(badSlot);
       else slotPatchIssues.push(...this.childSlotIssues((y.get('parentId') as string | null | undefined) ?? null, patch.slot));
     }
+    const sbPatchIssues: string[] = [];
+    const currentSb = y.get('storybook') as StorybookRef | undefined;
+    if (patch.storybook && patch.storybook !== null) {
+      if (type !== 'frame') sbPatchIssues.push('A Storybook component must be a frame');
+      if (y.get('parentId') === null) sbPatchIssues.push('A Storybook component goes inside an artboard');
+      if (isInstance) sbPatchIssues.push("A layer can't be both a Weft instance and a Storybook component");
+      if (y.get('component') === true || patch.component === true) sbPatchIssues.push("A Storybook component can't also be a Weft main component");
+      if (!currentSb && this.getDescendantIds(id).length > 0) sbPatchIssues.push('A Storybook component cannot contain child layers');
+      sbPatchIssues.push(...storybookIssues(patch.storybook, !currentSb));
+    } else if (currentSb && patch.component === true) {
+      sbPatchIssues.push("A Storybook component can't also be a Weft main component");
+    }
     throwIssues([
       ...(patch.styles ? styleIssues(patch.styles) : []),
       ...(patch.breakpoints ? breakpointIssues(patch.breakpoints) : []),
@@ -1342,10 +1418,23 @@ export class GridDocument {
       ...(typeof patch.theme === 'string' ? [this.themeIssue(type, patch.theme) ?? []].flat() : []),
       ...(patch.bind ? bindIssues(type, patch.bind, nextTag) : []),
       ...this.componentPatchIssues(id, y, patch),
+      ...sbPatchIssues,
       ...slotPatchIssues,
     ]);
 
     this.transact(() => {
+      if (patch.storybook === null) y.delete('storybook');
+      else if (patch.storybook) {
+        const nextSb = currentSb
+          ? mergeStorybookRef(currentSb, patch.storybook)
+          : cleanStorybookRef({
+              storyId: patch.storybook.storyId!,
+              ...(patch.storybook.title ? { title: patch.storybook.title } : {}),
+              args: Object.fromEntries(Object.entries(patch.storybook.args ?? {}).filter(([, v]) => v !== null)) as Record<string, string | number | boolean>,
+              ...(patch.storybook.snapshot ? { snapshot: patch.storybook.snapshot } : {}),
+            });
+        y.set('storybook', nextSb);
+      }
       if (patch.component === true) y.set('component', true);
       else if (patch.component === false || patch.component === null) y.delete('component');
       if (patch.bind === null) y.delete('bind');
@@ -1812,6 +1901,7 @@ export class GridDocument {
     const scene = this.scene();
     const node = scene.node(id)!;
     if (node.instance) throw new GridError(`"${node.name}" (${id}) is already an instance: set its props, or detach it first (instance: null)`);
+    if (node.storybook) throw new GridError(`"${node.name}" (${id}) is a Storybook component, so it can't be converted to a Weft instance`);
     if (node.parentId === null) throw new GridError("An artboard can't be an instance: convert a frame inside it");
     if (node.component) {
       throw new GridError(`"${node.name}" (${id}) is a component${ref.component === id ? ': it is the one the others become instances of, so leave it out' : ", so it can't also be an instance"}`);
@@ -1928,6 +2018,7 @@ export class GridDocument {
         ...(component && { component: true }),
         ...(mode === 'linked' && node.bind && { bind: node.bind }),
         ...(mode === 'linked' && node.slot && { slot: node.slot }),
+        ...(node.storybook && { storybook: node.storybook }),
       },
       origin,
     );
@@ -2000,6 +2091,7 @@ export class GridDocument {
     const themes = Object.fromEntries(
       Object.entries(this.getThemes()).map(([name, overrides]) => [name, Object.fromEntries(Object.entries(overrides).filter(([path]) => known.has(path)))]),
     );
+    const storybookUrl = this.getStorybookUrl();
     return {
       format: 'weft',
       version: 1,
@@ -2007,6 +2099,7 @@ export class GridDocument {
       ...(fonts.length && { fonts }),
       ...(Object.keys(tokens).length && { tokens }),
       ...(Object.keys(themes).length && { themes }),
+      ...(storybookUrl && { storybookUrl }),
     };
   }
 
@@ -2018,6 +2111,10 @@ export class GridDocument {
       this.fonts.clear();
       this.tokens.clear();
       this.themes.clear();
+      this.settings.clear();
+      if (snapshot.storybookUrl && !storybookUrlIssue(snapshot.storybookUrl)) {
+        this.settings.set('storybookUrl', normalizeStorybookUrl(snapshot.storybookUrl));
+      }
       if (snapshot.fonts?.length) this.addFonts(snapshot.fonts, origin);
       // Retired default colors the document uses come back as its own tokens.
       const tokens = { ...retiredColorsIn(JSON.stringify(snapshot)), ...snapshot.tokens };
@@ -2085,6 +2182,10 @@ export class GridDocument {
     if (!parent) throw new GridError(`Parent ${parentId} not found`);
     if (parent.get('type') !== 'frame' || VOID_TAGS.has(parent.get('tag') as string)) {
       throw new GridError(`Node ${parentId} cannot contain children`);
+    }
+    const sb = parent.get('storybook') as StorybookRef | undefined;
+    if (sb && typeof sb.storyId === 'string') {
+      throw new GridError(`"${parent.get('name')}" (${parentId}) is a Storybook component: edit its props (args) rather than adding child layers`);
     }
     const compId = parent.get('instance');
     if (typeof compId === 'string') {

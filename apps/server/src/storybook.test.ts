@@ -1,0 +1,219 @@
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { startGridServer, type GridServer } from './server';
+import { encodeStorybookProxyBase } from './storybook';
+
+/** Lightweight local HTTP server mimicking Storybook 8's `/index.json` and `/iframe.html`. */
+async function startFakeStorybook(): Promise<{ url: string; close: () => Promise<void> }> {
+  const srv: Server = createServer((req, res) => {
+    const u = new URL(req.url ?? '/', 'http://127.0.0.1');
+    if (u.pathname === '/index.json') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return void res.end(
+        JSON.stringify({
+          v: 5,
+          entries: {
+            'components-button--primary': {
+              id: 'components-button--primary',
+              title: 'Components/Button',
+              name: 'Primary',
+              type: 'story',
+            },
+            'components-badge--info': {
+              id: 'components-badge--info',
+              title: 'Components/Badge',
+              name: 'Info',
+              type: 'story',
+            },
+            'components-button--docs': {
+              id: 'components-button--docs',
+              title: 'Components/Button',
+              name: 'Docs',
+              type: 'docs',
+            },
+          },
+        }),
+      );
+    }
+    if (u.pathname === '/iframe.html') {
+      const id = u.searchParams.get('id') ?? 'components-button--primary';
+      const rawArgs = u.searchParams.get('args') ?? '';
+      const parsed: Record<string, string | boolean> = {};
+      for (const pair of rawArgs.split(';').filter(Boolean)) {
+        const [k, v] = pair.split(':');
+        if (!k || v === undefined) continue;
+        const key = decodeURIComponent(k);
+        if (v === '!true') parsed[key] = true;
+        else if (v === '!false') parsed[key] = false;
+        else parsed[key] = decodeURIComponent(v.replace(/\+/g, ' '));
+      }
+      const label = typeof parsed.label === 'string' ? parsed.label : id.includes('badge') ? 'Beta' : 'Launch';
+      const variant = typeof parsed.variant === 'string' ? parsed.variant : 'primary';
+      const disabled = parsed.disabled === true;
+      const bg = variant === 'danger' ? '#dc2626' : variant === 'ghost' ? 'transparent' : '#4f46e5';
+      const color = variant === 'ghost' ? '#1e293b' : '#ffffff';
+      const border = variant === 'ghost' ? '1px solid #cbd5e1' : 'none';
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'x-frame-options': 'SAMEORIGIN',
+      });
+      return void res.end(`<!doctype html>
+<html><head><title>Storybook</title></head><body style="margin:0;background:transparent">
+<div id="storybook-root">
+  <button style="font:600 14px/1 sans-serif;padding:12px 20px;border-radius:8px;background:${bg};color:${color};border:${border};opacity:${disabled ? 0.5 : 1}">${label}</button>
+</div>
+<script>
+window.__WEFT_STORYBOOK_META__ = {
+  argTypes: {
+    label: { control: 'text', description: 'Button label' },
+    variant: { control: 'select', options: ['primary', 'danger', 'ghost'] },
+    disabled: { control: 'boolean' },
+    onClick: { action: 'clicked' }
+  },
+  initialArgs: { label: 'Launch', variant: 'primary', disabled: false }
+};
+</script>
+</body></html>`);
+    }
+    res.writeHead(404).end('Not found');
+  });
+  await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  const port = (srv.address() as AddressInfo).port;
+  return {
+    url: `http://127.0.0.1:${port}`,
+    close: () => new Promise<void>((resolve) => srv.close(() => resolve())),
+  };
+}
+
+describe('Storybook bridge and MCP tools', () => {
+  let sb: { url: string; close: () => Promise<void> };
+  let server: GridServer;
+  let client: Client;
+
+  beforeAll(async () => {
+    sb = await startFakeStorybook();
+    server = await startGridServer({ port: 0, dataDir: null });
+    client = new Client({ name: 'storybook-test', version: '1.0.0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${server.httpUrl}/mcp`)));
+  });
+
+  afterAll(async () => {
+    await client.close();
+    await server.close();
+    await sb.close();
+  });
+
+  it('indexes stories, extracts argTypes, captures 2x snapshots on create/update, and renders in get_screenshot', async () => {
+    // 1. HTTP index filters out docs entries.
+    const idxRes = await fetch(`${server.httpUrl}/storybook/index?url=${encodeURIComponent(sb.url)}`);
+    expect(idxRes.status).toBe(200);
+    const idx = (await idxRes.json()) as { stories: Array<{ id: string }> };
+    expect(idx.stories.map((s) => s.id)).toEqual(['components-badge--info', 'components-button--primary']);
+
+    // 2. MCP storybook_components connects, lists, and inspects argTypes.
+    const listed = (await client.callTool({
+      name: 'storybook_components',
+      arguments: { doc: 'sb', url: sb.url, query: 'button' },
+    })) as { isError?: boolean; content: Array<{ text: string }> };
+    expect(listed.isError).not.toBe(true);
+    const listedJson = JSON.parse(listed.content[0]!.text);
+    expect(listedJson.stories.map((s: { id: string }) => s.id)).toEqual(['components-button--primary']);
+
+    const inspected = (await client.callTool({
+      name: 'storybook_components',
+      arguments: { doc: 'sb', storyId: 'components-button--primary' },
+    })) as { isError?: boolean; content: Array<{ text: string }> };
+    expect(inspected.isError).not.toBe(true);
+    const meta = JSON.parse(inspected.content[0]!.text).story;
+    expect(meta.argTypes.map((a: { name: string; control: string }) => [a.name, a.control])).toEqual([
+      ['label', 'text'],
+      ['variant', 'select'],
+      ['disabled', 'boolean'],
+    ]);
+    expect(meta.initialArgs).toEqual({ label: 'Launch', variant: 'primary', disabled: false });
+    expect(meta.snapshot.src).toMatch(/^asset:[0-9a-f]{64}\.png$/);
+
+    // 3. create_nodes auto-captures a snapshot for storybook nodes.
+    const created = (await client.callTool({
+      name: 'create_nodes',
+      arguments: {
+        doc: 'sb',
+        nodes: [
+          {
+            type: 'frame',
+            name: 'SB Artboard',
+            frame: { x: 0, y: 0, width: 480, height: 240, heightMode: 'fixed' },
+            styles: { display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: '#f8fafc' },
+            children: [
+              {
+                type: 'frame',
+                name: 'Button / Primary',
+                storybook: {
+                  storyId: 'components-button--primary',
+                  title: 'Components/Button',
+                  args: { label: 'Deploy Now', variant: 'primary' },
+                },
+              },
+            ],
+          },
+        ],
+      },
+    })) as { isError?: boolean; content: Array<{ text: string }> };
+    expect(created.isError).not.toBe(true);
+    const boardId = JSON.parse(created.content[0]!.text).created[0].id as string;
+    const btnId = JSON.parse(created.content[0]!.text).created[0].children[0].id as string;
+
+    const firstSnap = server.rooms.get('sb').doc.getNode(btnId)!.storybook!.snapshot!;
+    expect(firstSnap.src).toMatch(/^asset:[0-9a-f]{64}\.png$/);
+    expect(firstSnap.width).toBeGreaterThan(50);
+    expect(firstSnap.height).toBeGreaterThan(20);
+
+    // 4. update_nodes changing args re-captures a new snapshot asset.
+    const updated = (await client.callTool({
+      name: 'update_nodes',
+      arguments: {
+        doc: 'sb',
+        updates: [{ id: btnId, storybook: { args: { label: 'Delete Account', variant: 'danger' } } }],
+      },
+    })) as { isError?: boolean; content: Array<{ text: string }> };
+    expect(updated.isError).not.toBe(true);
+    const secondSnap = server.rooms.get('sb').doc.getNode(btnId)!.storybook!.snapshot!;
+    expect(secondSnap.src).not.toBe(firstSnap.src);
+
+    // 5. get_screenshot renders the Storybook snapshot cleanly onto the artboard.
+    const shot = (await client.callTool({
+      name: 'get_screenshot',
+      arguments: { doc: 'sb', id: boardId },
+    })) as { isError?: boolean; content: Array<{ type: string; data?: string }> };
+    expect(shot.isError).not.toBe(true);
+    const png = Buffer.from(shot.content.find((c) => c.type === 'image')!.data!, 'base64');
+    expect(png.subarray(1, 4).toString()).toBe('PNG');
+    expect(png.length).toBeGreaterThan(2_000);
+  }, 30_000);
+
+  it('proxies Interact-mode /storybook/embed/<base>/iframe.html and relative assets on Weft origin', async () => {
+    const encoded = encodeStorybookProxyBase(sb.url);
+    const embedRes = await fetch(
+      `${server.httpUrl}/storybook/embed/${encoded}/iframe.html?id=components-button--primary&viewMode=story&weft_bleed=8&weft_fill=1&args=label:Ship+it;variant:danger`,
+    );
+    expect(embedRes.status).toBe(200);
+    expect(embedRes.headers.get('x-frame-options')).toBeNull();
+    const html = await embedRes.text();
+    expect(html).toContain('data-weft-embed');
+    expect(html).toContain('overflow: hidden !important');
+    expect(html).toContain('padding: 8px !important');
+    expect(html).toContain('#storybook-root > * { width: 100% !important');
+    expect(html).toContain('>Ship it</button>');
+
+    const idxRes = await fetch(`${server.httpUrl}/storybook/embed/${encoded}/index.json`);
+    expect(idxRes.status).toBe(200);
+    const idxJson = (await idxRes.json()) as { entries: Record<string, unknown> };
+    expect(idxJson.entries['components-button--primary']).toBeTruthy();
+
+    const badRes = await fetch(`${server.httpUrl}/storybook/embed/not-valid-base/iframe.html`);
+    expect(badRes.status).toBe(400);
+  });
+});

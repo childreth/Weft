@@ -39,6 +39,7 @@ import { useEditor } from '../editor/store';
 import { zoomToFit } from '../editor/viewport';
 import { AlignSection } from './AlignSection';
 import { ChildSlotRow, InstancePropsSection, MainComponentSection, PropBindingsSection, TextPropBindRow } from './ComponentInspector';
+import { StorybookPropsSection } from './StorybookInspector';
 import { CommitInput, Row, Section } from './controls';
 import { DocumentType, textRoleLabel } from './DocumentType';
 import { DocumentTokens } from './DocumentTokens';
@@ -205,6 +206,16 @@ function NodeInspector({ id }: { id: string }) {
               title="An instance takes its tag and layers from its component"
             />
           </Row>
+        ) : node.storybook ? (
+          <Row label="Story">
+            <input
+              className="gf-input"
+              aria-label="Storybook story id"
+              readOnly
+              value={node.storybook.storyId}
+              title="Rendered from the connected Storybook server"
+            />
+          </Row>
         ) : (
         <Row label="Tag">
           <select
@@ -243,6 +254,7 @@ function NodeInspector({ id }: { id: string }) {
       </Section>
 
       {node.instance && <InstancePropsSection node={node} />}
+      {node.storybook && <StorybookPropsSection node={node} />}
       {node.component && <MainComponentSection node={node} />}
 
       {node.frame && (

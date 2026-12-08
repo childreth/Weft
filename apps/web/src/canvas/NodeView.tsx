@@ -6,6 +6,7 @@ import { useEditor, type EditingProp } from '../editor/store';
 import { holdsSelection, isRevealable, reactAttributes } from './behaviors';
 import { nodeElements } from './elements';
 import { Model3DView } from './Model3DView';
+import { StorybookView } from './StorybookView';
 
 type RefCleanup = (el: HTMLElement | null) => (() => void) | void;
 const refCallbacks = new Map<string, RefCleanup>();
@@ -276,6 +277,7 @@ export const NodeView = memo(function NodeView({ id, isRoot = false }: { id: str
   // The canvas handles drags itself; a dragged image would start the browser's own.
   if (node.tag === 'img') props.draggable = false;
   if (node.instance) return <InstanceView node={node} childIds={childIds} props={props} />;
+  if (node.storybook) return <StorybookView node={node} props={props} />;
 
   if (node.type === 'text') {
     // A textarea's text is its starting value; it's edited in the Inspector.

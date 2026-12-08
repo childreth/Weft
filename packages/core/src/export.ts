@@ -50,6 +50,20 @@ function renderNode(node: SceneTree, isRoot: boolean, assetUrl: AssetUrl): strin
   const mark = node.source !== undefined ? `data-gf-src="${escapeAttr(node.source)}"` : `data-gf-id="${escapeAttr(node.id)}"`;
   const open = `<${node.tag} ${mark}${theme}${attrs}${styleAttr(node, isRoot)}>`;
   if (VOID_TAGS.has(node.tag)) return open;
+  if (node.storybook) {
+    const snap = node.storybook.snapshot;
+    const snapName = snap ? assetName(snap.src) : null;
+    const snapUrl = snapName ? assetUrl(snapName) : undefined;
+    const label = escapeAttr(node.storybook.title ?? node.name ?? node.storybook.storyId);
+    if (snap && snapUrl) {
+      const imgW = node.styles.width ? `${snap.width}px` : `${snap.width}px`;
+      const imgH = node.styles.height ? '100%' : `${snap.height}px`;
+      return `${open}<img src="${escapeAttr(snapUrl)}" alt="${label}" width="${snap.width}" height="${snap.height}" style="display: block; width: ${imgW}; max-width: 100%; height: ${imgH}; object-fit: contain;"></${node.tag}>`;
+    }
+    const w = snap?.width ?? 160;
+    const h = snap?.height ?? 44;
+    return `${open}<div style="display:flex;align-items:center;justify-content:center;width:${w}px;height:${h}px;border:1px dashed #64748b;border-radius:6px;font:12px/1.2 sans-serif;color:#64748b;padding:4px 8px;box-sizing:border-box;">${escapeText(node.storybook.title ?? node.storybook.storyId)}</div></${node.tag}>`;
+  }
   const inner = node.type === 'text' ? escapeText(node.text ?? '') : node.children.map((c) => renderNode(c, false, assetUrl)).join('');
   return `${open}${inner}</${node.tag}>`;
 }
