@@ -2,6 +2,15 @@ import { memo, useEffect, useRef, useState, type DragEvent, type KeyboardEvent, 
 import { create } from 'zustand';
 import { VOID_TAGS, type SceneNode } from '@weft/core';
 import { canHoldChildren, goToComponent, insertInstance, useDocumentComponents } from '../editor/components';
+import {
+  connectStorybook,
+  disconnectStorybook,
+  insertStorybookComponent,
+  loadStorybookIndex,
+  refreshAllStorybookSnapshots,
+  useStorybookCatalog,
+  useStorybookUrl,
+} from '../editor/storybook';
 import { doc, run, scene, useChildren, useNode } from '../editor/editor';
 import { useEditor } from '../editor/store';
 
@@ -168,7 +177,7 @@ const LayerRow = memo(function LayerRow({ id, depth }: { id: string; depth: numb
 
   if (!node) return null;
 
-  const icon = node.component ? '◆' : node.instance ? '◇' : node.parentId === null ? '▣' : node.type === 'text' ? 'T' : node.tag === 'img' ? '◪' : node.styles.display === 'grid' ? '▦' : '▢';
+  const icon = node.component ? '◆' : node.instance ? '◇' : node.storybook ? '✦' : node.parentId === null ? '▣' : node.type === 'text' ? 'T' : node.tag === 'img' ? '◪' : node.styles.display === 'grid' ? '▦' : '▢';
   // Text layers created on the canvas keep the default name; show their text instead.
   const label = node.type === 'text' && node.text && node.name === 'Text' ? node.text : node.name;
   const toggle = (flag: 'hidden' | 'locked') => (e: MouseEvent) => {
@@ -248,20 +257,24 @@ const LayerRow = memo(function LayerRow({ id, depth }: { id: string; depth: numb
               ? component
                 ? `Instance of ${component.name}`
                 : 'Its component is missing'
-              : node.bind?.slot
-                ? `Slot "${node.bind.slot}"`
-                : node.slot
-                  ? `Fills slot "${node.slot}"`
-                  : undefined
+              : node.storybook
+                ? `Storybook: ${node.storybook.storyId}`
+                : node.bind?.slot
+                  ? `Slot "${node.bind.slot}"`
+                  : node.slot
+                    ? `Fills slot "${node.slot}"`
+                    : undefined
           }
         >
           {node.instance
             ? (component?.tag ?? '?')
-            : node.bind?.slot
-              ? `⊞ ${node.bind.slot}`
-              : node.slot
-                ? `→ ${node.slot}`
-                : node.tag}
+            : node.storybook
+              ? 'SB'
+              : node.bind?.slot
+                ? `⊞ ${node.bind.slot}`
+                : node.slot
+                  ? `→ ${node.slot}`
+                  : node.tag}
         </span>
         <button
           className={`gf-layer-toggle${node.locked ? ' is-on' : ''}`}
@@ -346,6 +359,160 @@ function ComponentsList() {
             </div>
           );
         })
+      )}
+      <StorybookBrowser />
+    </div>
+  );
+}
+
+function StorybookBrowser() {
+  const savedUrl = useStorybookUrl();
+  const catalog = useStorybookCatalog();
+  const [urlInput, setUrlInput] = useState(savedUrl ?? 'http://localhost:6006');
+  const [filter, setFilter] = useState('');
+  const [insertingId, setInsertingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (savedUrl) {
+      setUrlInput(savedUrl);
+      if (catalog.url !== savedUrl && catalog.status === 'idle') void loadStorybookIndex(savedUrl);
+    }
+  }, [savedUrl, catalog.url, catalog.status]);
+
+  const onConnect = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!urlInput.trim()) return;
+    await connectStorybook(urlInput.trim());
+  };
+
+  const q = filter.trim().toLowerCase();
+  const matching = q
+    ? catalog.stories.filter((s) => s.title.toLowerCase().includes(q) || s.name.toLowerCase().includes(q) || s.id.toLowerCase().includes(q))
+    : catalog.stories;
+
+  // Group stories by component title (`Components/Button` -> [Primary, Danger, ...]).
+  const groups = new Map<string, typeof matching>();
+  for (const s of matching) {
+    const list = groups.get(s.title) ?? [];
+    list.push(s);
+    groups.set(s.title, list);
+  }
+
+  return (
+    <div className="gf-sb-section" data-testid="storybook-browser">
+      <div className="gf-sb-header">
+        <span className={`gf-sb-dot is-${catalog.status}`} aria-hidden="true" />
+        <span className="gf-sb-heading">Storybook</span>
+        {savedUrl && (
+          <div className="gf-sb-header-actions">
+            <button
+              type="button"
+              className="gf-sb-icon-btn"
+              title="Refresh Storybook index and all layers"
+              aria-label="Refresh Storybook"
+              onClick={() => {
+                void loadStorybookIndex(savedUrl);
+                void refreshAllStorybookSnapshots();
+              }}
+            >
+              ↻
+            </button>
+            <button
+              type="button"
+              className="gf-sb-icon-btn"
+              title="Disconnect Storybook"
+              aria-label="Disconnect Storybook"
+              onClick={() => disconnectStorybook()}
+            >
+              ×
+            </button>
+          </div>
+        )}
+      </div>
+
+      <form className="gf-sb-connect" onSubmit={(e) => void onConnect(e)}>
+        <input
+          className="gf-input"
+          aria-label="Storybook URL"
+          placeholder="http://localhost:6006"
+          value={urlInput}
+          onChange={(e) => setUrlInput(e.target.value)}
+        />
+        <button type="submit" className="gf-input gf-sb-btn" disabled={catalog.status === 'loading'}>
+          {catalog.status === 'loading' ? '…' : savedUrl && catalog.status === 'connected' ? 'Sync' : 'Connect'}
+        </button>
+      </form>
+
+      {catalog.status === 'error' && catalog.error && (
+        <p className="gf-sb-error" role="status">
+          {catalog.error}
+        </p>
+      )}
+
+      {catalog.status === 'connected' && catalog.stories.length > 0 && (
+        <>
+          <div className="gf-comp-search">
+            <input
+              className="gf-input"
+              aria-label="Filter Storybook stories"
+              placeholder={`Search ${catalog.stories.length} stories…`}
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+            />
+          </div>
+          {matching.length === 0 ? (
+            <p className="gf-empty">No stories match “{filter}”.</p>
+          ) : (
+            <div className="gf-sb-groups">
+              {[...groups.entries()].map(([title, stories]) => (
+                <div key={title} className="gf-sb-group">
+                  <div className="gf-sb-group-title" title={title}>
+                    {title}
+                  </div>
+                  {stories.map((story) => {
+                    const busy = insertingId === story.id;
+                    const insert = async () => {
+                      if (busy) return;
+                      setInsertingId(story.id);
+                      try {
+                        await insertStorybookComponent(story);
+                      } finally {
+                        setInsertingId(null);
+                      }
+                    };
+                    return (
+                      <div
+                        key={story.id}
+                        className="gf-comp-item gf-sb-item"
+                        data-testid={`storybook-item-${story.id}`}
+                        title={`Insert ${story.title} / ${story.name}`}
+                        onClick={() => void insert()}
+                      >
+                        <span className="gf-sb-story-icon" aria-hidden="true">
+                          ✦
+                        </span>
+                        <span className="gf-comp-name">{story.name}</span>
+                        <button
+                          type="button"
+                          className="gf-comp-insert"
+                          aria-label={`Insert ${story.title} ${story.name}`}
+                          data-testid={`insert-storybook-${story.id}`}
+                          disabled={busy}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void insert();
+                          }}
+                        >
+                          {busy ? '…' : '+'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              ))}
+            </div>
+          )}
+        </>
       )}
     </div>
   );

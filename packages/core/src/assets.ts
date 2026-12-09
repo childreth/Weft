@@ -157,12 +157,16 @@ export function altIssue(tag: string, attributes: Readonly<Record<string, string
   return null;
 }
 
-/** The asset names a set of nodes uses, for saving or exporting them with their images. */
-export function assetNamesIn(nodes: Iterable<{ attributes: Readonly<Record<string, string>> }>): string[] {
+/** The asset names a set of nodes uses, for saving or exporting them with their images (including Storybook snapshots). */
+export function assetNamesIn(
+  nodes: Iterable<{ attributes: Readonly<Record<string, string>>; storybook?: { snapshot?: { src: string } } }>,
+): string[] {
   const names = new Set<string>();
   for (const node of nodes) {
     const name = assetName(node.attributes.src);
     if (name) names.add(name);
+    const snap = assetName(node.storybook?.snapshot?.src);
+    if (snap) names.add(snap);
   }
   return [...names];
 }

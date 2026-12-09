@@ -1,3 +1,5 @@
+import type { StorybookRef } from './storybook';
+
 export type NodeType = 'frame' | 'text';
 
 export const CONTAINER_TAGS = [
@@ -385,6 +387,8 @@ export interface SceneNode {
   bind?: NodeBindings;
   /** An instance: this frame draws its component's layers with these prop values, and may hold children for its component's slots. */
   instance?: InstanceRef;
+  /** A Storybook component: renders the live story (Interact mode) or its cached 2× PNG snapshot (Edit mode / offline / export). */
+  storybook?: StorybookRef;
   /** On a direct child of an instance: which named slot of the component it fills (omitted = default slot). */
   slot?: string;
   /**

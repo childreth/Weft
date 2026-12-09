@@ -18,3 +18,4 @@ export * from './behaviors';
 export * from './components';
 export * from './accessibility';
 export * from './scene3d';
+export * from './storybook';

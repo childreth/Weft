@@ -17,6 +17,7 @@ import { AssetError, AssetStore } from './assets';
 import { FontCache, type FontOrigins } from './fonts';
 import { ImageImporter } from './import-image';
 import { Renderer } from './render';
+import { StorybookBridge } from './storybook';
 import { ROOM_NAME, RoomRegistry } from './room';
 import { MAX_IMAGE_BYTES, MAX_MODEL_BYTES, decodeFontQuery } from '@weft/core';
 import { get3DRuntime } from './runtime3d';
@@ -136,13 +137,22 @@ export async function startGridServer(options: GridServerOptions = {}): Promise<
   const roster = new AgentRoster();
   const remote = new RemoteAccess(options.dataDir ?? null);
   const assets = new AssetStore(options.dataDir ? join(options.dataDir, 'assets') : null);
+  const renderer = new Renderer();
   const services = {
-    renderer: new Renderer(),
+    renderer,
     fonts: new FontCache(options.dataDir ? join(options.dataDir, 'fonts') : null, options.fontOrigins),
     assets,
     images: new ImageImporter(assets, options.imageAddressAllowed),
+    storybook: new StorybookBridge(renderer, assets),
   };
   const sessions = new Map<string, AgentSession>();
+  /** Remote agent tokens that have already read the style guide, preserved across MCP reconnects. */
+  const remoteReadGuide = new Set<string>();
+  const bindRemoteGuide = (identity: AgentIdentity, remoteId: string | undefined) => {
+    if (!remoteId) return;
+    if (remoteReadGuide.has(remoteId)) identity.readStyleGuide = true;
+    identity.onReadStyleGuide = () => void remoteReadGuide.add(remoteId);
+  };
   const traces = options.traceDir ? new TraceLog(options.traceDir) : undefined;
   const mcpLog = options.mcpLogDir ? new McpLog(options.mcpLogDir, options.mcpLogConsole) : undefined;
   const assistant = new Assistant(rooms, roster, options.ollamaUrl ?? ollamaUrlFrom(process.env.OLLAMA_HOST), services, traces);
@@ -202,6 +212,7 @@ export async function startGridServer(options: GridServerOptions = {}): Promise<
 
     if (isInitializeRequest(body)) {
       const identity = agent ? roster.named(agent.name) : roster.next();
+      bindRemoteGuide(identity, agent?.id);
       const client = clientNameFromInit(body) ?? ua;
       const mcp = createMcpServer(rooms, identity, services);
       const transport = new StreamableHTTPServerTransport({
@@ -217,7 +228,11 @@ export async function startGridServer(options: GridServerOptions = {}): Promise<
 
     // Stateless fallback: a fresh server + transport per request.
     let identity = sessionless.get(owner);
-    if (!identity) sessionless.set(owner, (identity = agent ? roster.named(agent.name) : roster.next()));
+    if (!identity) {
+      identity = agent ? roster.named(agent.name) : roster.next();
+      bindRemoteGuide(identity, agent?.id);
+      sessionless.set(owner, identity);
+    }
     const mcp = createMcpServer(rooms, identity, services);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on('close', () => {
@@ -362,6 +377,70 @@ export async function startGridServer(options: GridServerOptions = {}): Promise<
       const runtime = req.method === 'GET' ? get3DRuntime() : null;
       if (!runtime) return json(res, 404, { error: 'The 3D runtime is not built: run "pnpm --filter @weft/web build:3d-runtime"' });
       return void res.writeHead(200, { 'content-type': runtime.type, 'cache-control': 'no-cache', vary: 'origin' }).end(runtime.body);
+    }
+
+    // Storybook bridge: local editor discovers stories and captures 2× transparent snapshots into Weft's AssetStore.
+    if (pathname.startsWith('/storybook/')) {
+      if (!originAllowed(req)) return json(res, 403, { error: 'Forbidden origin' });
+      allowLocalOrigin(req, res);
+      if (req.method === 'OPTIONS') return void res.writeHead(204).end();
+      const route = pathname.slice('/storybook/'.length);
+      try {
+        if (route === 'index' && req.method === 'GET') {
+          const target = url.searchParams.get('url') ?? '';
+          return json(res, 200, await services.storybook.fetchIndex(target));
+        }
+        if (route === 'meta' && req.method === 'GET') {
+          const target = url.searchParams.get('url') ?? '';
+          const storyId = url.searchParams.get('storyId') ?? '';
+          if (!storyId) return json(res, 400, { error: 'storyId is required' });
+          const rendered = await services.storybook.inspectStory(target, storyId);
+          return json(res, 200, { storyId, ...rendered });
+        }
+        if (route.startsWith('embed/') && req.method === 'GET') {
+          const rest = route.slice('embed/'.length);
+          const slash = rest.indexOf('/');
+          const encodedBase = slash === -1 ? rest : rest.slice(0, slash);
+          const subpath = slash === -1 ? 'iframe.html' : rest.slice(slash + 1);
+          const proxied = await services.storybook.proxyEmbed(encodedBase, subpath, url.search.slice(1));
+          return void res
+            .writeHead(proxied.status, {
+              'content-type': proxied.contentType,
+              'cache-control': proxied.cacheControl,
+            })
+            .end(proxied.body);
+        }
+        if (route === 'render' && req.method === 'POST') {
+          const body = (await readJson(req)) as {
+            url?: unknown;
+            storyId?: unknown;
+            args?: unknown;
+            width?: unknown;
+            fillWidth?: unknown;
+            force?: unknown;
+          };
+          if (typeof body.url !== 'string' || typeof body.storyId !== 'string') {
+            return json(res, 400, { error: 'url and storyId are required' });
+          }
+          const args =
+            body.args && typeof body.args === 'object' && !Array.isArray(body.args)
+              ? (body.args as Record<string, string | number | boolean | null>)
+              : undefined;
+          const width = typeof body.width === 'number' && Number.isFinite(body.width) ? body.width : undefined;
+          const rendered = await services.storybook.renderStory(body.url, body.storyId, {
+            args,
+            width,
+            fillWidth: body.fillWidth === true,
+            force: body.force === true,
+          });
+          return json(res, 200, rendered);
+        }
+        return json(res, 404, { error: 'Not found' });
+      } catch (err) {
+        const message = (err as Error).message;
+        const status = /^Invalid Storybook|^Storybook URL/.test(message) ? 400 : 502;
+        return json(res, status, { error: message });
+      }
     }
 
     // Images and 3D models: POST the file's bytes to store it (returns its asset name); GET /assets/<name> serves it.

@@ -80,6 +80,12 @@ const onElement = (body: string) => new Function('n', body) as (n: unknown) => u
 const IS_OPEN = onElement(`return n.matches('[open], :popover-open') && n.checkVisibility();`);
 const HAS_FOCUS = onElement(`return n === document.activeElement || n.contains(document.activeElement);`);
 const LINK_HREF = onElement(`const a = n.closest('a'); return a ? a.getAttribute('href') : null;`);
+const INERT_REASON = onElement(`
+  const modal = document.querySelector('dialog:modal');
+  if (modal && !modal.contains(n)) return 'is inert while modal dialog' + (modal.id ? ' #' + modal.id : '') + ' is open (close the dialog first)';
+  if (n.closest('[inert]')) return 'is inside an inert container';
+  return null;
+`);
 const ACTIVE_ELEMENT = `(() => {
   const a = document.activeElement;
   if (!a || a === document.body) return 'nothing';
@@ -107,7 +113,7 @@ export function flowStepIssues(steps: readonly FlowStep[]): string[] {
     const t = s.target;
     if (NEEDS_TARGET.has(s.action) && !(t && (t.id || t.role || t.label || t.text))) issues.push(`${at}: needs a target (id, role with name, label or text)`);
     if (t?.name && !t.role) issues.push(`${at}: target.name goes with target.role (e.g. {"role": "button", "name": "Save"})`);
-    if (s.action === 'fill' && s.text === undefined) issues.push(`${at}: needs text`);
+    if (s.action === 'fill' && s.text === undefined && s.value === undefined) issues.push(`${at}: needs text`);
     if (s.action === 'press' && !s.key) issues.push(`${at}: needs key (Enter, Escape, Tab…)`);
     if (s.action === 'select' && s.value === undefined) issues.push(`${at}: needs value (an option's label or value)`);
     if (s.action === 'expect' && !s.state && s.text === undefined && s.value === undefined) issues.push(`${at}: needs state, text or value`);
@@ -260,9 +266,12 @@ export async function runFlow(
           case 'focus':
             await loc!.focus();
             break;
-          case 'fill':
-            await loc!.fill(step.text!);
+          case 'fill': {
+            const inertReason = (await loc!.evaluate(INERT_REASON, null, { timeout: ACTION_TIMEOUT })) as string | null;
+            if (inertReason) throw new FlowFailure(`${what} ${inertReason}`);
+            await loc!.fill((step.text ?? step.value)!);
             break;
+          }
           case 'press':
             if (loc) await loc.press(step.key!);
             else await page.keyboard.press(step.key!);

@@ -36,9 +36,11 @@ import {
   throwIssues,
   treeIssues,
   flattenTokens,
+  resolvedTokenValues,
   legacyColorRole,
   modeChangedVars,
   readWeftFile,
+  mergeStorybookRef,
   type SchemeVariant,
   type ArtboardFrame,
   type BreakpointStyles,
@@ -46,6 +48,9 @@ import {
   type NodePatch,
   type SceneTree,
   type SemanticTag,
+  type StorybookArgValue,
+  type StorybookInput,
+  type StorybookPatch,
   type StyleMap,
 } from '@weft/core';
 import type { AgentIdentity, AgentPresence, FocusKind } from './agents';
@@ -56,6 +61,7 @@ import { get3DRuntime } from './runtime3d';
 import { strictObject, styleValue } from './strict';
 import { describeTarget, FLOW_ACTIONS, FLOW_STATES, flowStepIssues, runFlow, type FlowPage } from './flow';
 import type { MeasuredLayer, Renderer, Resource } from './render';
+import { StorybookBridge, suggestStoryIds, type StorybookRenderResult } from './storybook';
 import { ROOM_NAME, type Room, type RoomRegistry } from './room';
 import { readSkill, skillFiles } from './skill';
 
@@ -81,6 +87,7 @@ Model:
 - Native behavior, no scripts: details/summary for disclosure (same "name" attribute = only one open); a popover (any frame with attributes {"popover": ""} and an "id", opened by a button with {"popovertarget": "<id>"}); a dialog (tag dialog with an "id", opened by a button with {"commandfor": "<id>", "command": "show-modal"}, closed by one with "command": "close"); select with option children; textarea (its text is the starting value). Boolean attributes take "" (open, disabled, required). The user tries them with the artboard's Interact toggle; you try them with test_flow.
 - Live 3D & animated particles: a <weft-3d> frame renders a live Three.js viewport from a declarative JSON "data-scene" attribute (plus required "alt" and optional "camera-orbit"). It supports live 60fps animation when attribute "data-animate": "true" is set: animated glowing particle streams in data-scene.particles ([{count, axis: "x"|"y"|"z", from, to, origin?: [x,y,z], innerRadius, outerRadius, endOuterRadius?, speed, swirl?, size?, color, endColor?, opacity?}]), spinning parts (spin: {axis, speed}), and autoRotate. Particle-only overlays over an image can use {"parts": [], "particles": [...]}, "data-animate": "true", and pointerEvents: "none" inside a position: relative wrapper (call get_screenshot with grid: true to aim coordinates on the image).
 - 3D hover card tilt: add attributes {"data-tilt": "12", "data-tilt-glare": "0.25", "data-tilt-scale": "1.03"} (optional "data-tilt-perspective": "900px") to any card or artboard for live pointer-position 3D tilt + specular glare in Interact mode and Export HTML (inner layers can float in 3D with transform: "translateZ(24px)" when the tilted container doesn't clip with overflow: hidden).
+- Storybook components: if a Storybook dev server is running (e.g. http://localhost:6006), call storybook_components (pass url once to connect, query to search, or storyId to inspect argTypes/initialArgs) and place real components via create_nodes / update_nodes with {"storybook": {"storyId": "<id>", "args": {...}}} instead of redrawing them. Weft captures a 2× PNG snapshot automatically for Edit mode and screenshots, and renders the live Storybook iframe in Interact mode.
 
 - Responsive comparison: duplicate_node with frame {"width": 390} (or 768) clones an artboard at mobile (or tablet) width beside the original, so both layouts show side by side.
 - Building a whole page or screen in one create_nodes call: send it flat, not as one deep tree. Give a node a "key" and list what goes inside it after it, each with "parent": that key: {"nodes": [{"key": "page", "tag": "main", "frame": {"width": 390}}, {"key": "hero", "parent": "page", "tag": "section"}, {"parent": "hero", "tag": "h1", "text": "…"}]}. Children can still be nested as "children" where a branch is small.
@@ -156,6 +163,7 @@ interface NodeSpec {
   component?: boolean;
   bind?: { text?: string; styles?: Record<string, string>; attributes?: Record<string, string>; slot?: string };
   instance?: { component: string; props?: Record<string, string> };
+  storybook?: StorybookInput;
   slot?: string;
   adopt?: string[];
   children?: NodeSpec[];
@@ -240,6 +248,24 @@ const nodeSpec: z.ZodType<NodeSpecInput> = z.lazy(() =>
     })
       .optional()
       .describe("Makes this node an instance: it draws that component's layers and follows its changes. Children fill the component's declared slots (bind.slot); styles apply to its root (width, gridColumn, alignSelf)"),
+    storybook: strictObject({
+      storyId: z.string().describe('Storybook story id (from storybook_components), e.g. "components-button--primary"'),
+      title: z.string().optional().describe('Display title (e.g. "Components/Button")'),
+      args: z
+        .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]))
+        .optional()
+        .describe('Component prop overrides (Storybook args)'),
+      snapshot: strictObject({
+        src: z.string(),
+        width: z.number(),
+        height: z.number(),
+      })
+        .optional()
+        .describe('Auto-captured from the connected Storybook server when omitted'),
+      live: z.boolean().optional().describe('Set true only for JS-stateful widgets (menus, dialogs, popovers) to use a live iframe in Interact mode instead of Shadow DOM'),
+    })
+      .optional()
+      .describe('Places a real Storybook component on the canvas; Weft captures a 2× PNG snapshot automatically when Storybook is connected'),
     slot: z.string().optional().describe('On a direct child of an instance: which named slot of the component it fills (omitted = default slot)'),
     key: z
       .string()
@@ -289,11 +315,20 @@ type NodeLookup = { getNode(id: string): { tag: string } | undefined };
  */
 const shownTag = (tree: SceneTree, nodes: NodeLookup): string => (tree.instance ? (nodes.getNode(tree.instance.component)?.tag ?? tree.tag) : tree.tag);
 
-/** What makes a node a component, a bound layer or an instance. */
+const compactStorybook = (sb: NonNullable<SceneTree['storybook']>) => ({
+  storyId: sb.storyId,
+  ...(sb.title ? { title: sb.title } : {}),
+  args: sb.args,
+  ...(sb.live ? { live: true } : {}),
+  ...(sb.snapshot ? { snapshot: { src: sb.snapshot.src, width: sb.snapshot.width, height: sb.snapshot.height } } : {}),
+});
+
+/** What makes a node a component, a bound layer, an instance, or a Storybook component. */
 const componentFields = (tree: SceneTree): Record<string, unknown> => ({
   ...(tree.component && { component: true }),
   ...(tree.bind && { bind: tree.bind }),
   ...(tree.instance && { instance: tree.instance }),
+  ...(tree.storybook && { storybook: compactStorybook(tree.storybook) }),
   ...(tree.slot && { slot: tree.slot }),
 });
 
@@ -666,6 +701,7 @@ function createTree(
       component: spec.component,
       bind: spec.bind,
       instance,
+      storybook: spec.storybook,
       slot: spec.slot,
       parentId,
       beforeId,
@@ -698,6 +734,130 @@ export interface ToolServices {
   fonts: FontCache;
   assets: AssetStore;
   images: ImageImporter;
+  storybook?: StorybookBridge;
+}
+
+const parsePx = (raw: string | null | undefined, tokens: ReadonlyMap<string, string>): number | undefined => {
+  if (!raw) return undefined;
+  let v = raw.trim();
+  const varMatch = /^var\(--([a-z0-9-]+)\)$/i.exec(v);
+  if (varMatch) v = tokens.get(varMatch[1]!.replace(/-/g, '.')) ?? tokens.get(varMatch[1]!) ?? v;
+  const px = /^(\d+(?:\.\d+)?)px$/.exec(v);
+  if (px) return parseFloat(px[1]!);
+  const rem = /^(\d+(?:\.\d+)?)rem$/.exec(v);
+  if (rem) return parseFloat(rem[1]!) * 16;
+  return undefined;
+};
+
+/** Horizontal padding + border inset of one container frame, in CSS px. */
+function horizontalInset(styles: Partial<Record<string, string | null>> | undefined, tokens: ReadonlyMap<string, string>): number {
+  if (!styles) return 0;
+  let left = 0;
+  let right = 0;
+  if (styles.padding) {
+    const parts = styles.padding.trim().split(/\s+/);
+    const l = parts.length === 1 ? parts[0] : parts.length === 2 || parts.length === 3 ? parts[1] : parts[3];
+    const r = parts.length === 1 ? parts[0] : parts[1];
+    left = parsePx(l, tokens) ?? 0;
+    right = parsePx(r, tokens) ?? 0;
+  }
+  if (styles.paddingInline) {
+    const parts = styles.paddingInline.trim().split(/\s+/);
+    left = parsePx(parts[0], tokens) ?? left;
+    right = parsePx(parts[1] ?? parts[0], tokens) ?? right;
+  }
+  if (styles.paddingLeft) left = parsePx(styles.paddingLeft, tokens) ?? left;
+  if (styles.paddingRight) right = parsePx(styles.paddingRight, tokens) ?? right;
+  const border = styles.border && !/^none|0\b/i.test(styles.border.trim()) ? 2 : 0;
+  return left + right + border;
+}
+
+/** Resolves target capture `{ width, fillWidth }` for a Storybook node from its own styles + ancestor chain. */
+function storybookCaptureSize(
+  room: Room,
+  styles: Partial<Record<string, string | null>> | undefined,
+  ancestors: ReadonlyArray<{ frame?: { width?: number }; styles?: Partial<Record<string, string | null>> }>,
+): { width?: number; fillWidth: boolean } {
+  const tokens = resolvedTokenValues(room.doc.tokenSet());
+  const rawW = styles?.width?.trim();
+  const explicit = parsePx(rawW, tokens);
+  if (explicit && explicit > 0) return { width: Math.round(explicit), fillWidth: true };
+
+  const pctMatch = rawW ? /^(\d+(?:\.\d+)?)%$/.exec(rawW) : null;
+  const wantsFill = Boolean(pctMatch) || styles?.alignSelf === 'stretch' || styles?.flex === '1' || styles?.flexGrow === '1';
+  if (!wantsFill) return { width: undefined, fillWidth: false };
+
+  // Walk from outermost ancestor (artboard) inward to compute inner content width.
+  let containerW = 480;
+  for (const anc of [...ancestors].reverse()) {
+    const ancPx = anc.frame?.width ?? parsePx(anc.styles?.width, tokens);
+    if (ancPx && ancPx > 0) containerW = ancPx;
+    const ancMax = parsePx(anc.styles?.maxWidth, tokens);
+    if (ancMax && ancMax > 0) containerW = Math.min(containerW, ancMax);
+    containerW = Math.max(80, containerW - horizontalInset(anc.styles, tokens));
+  }
+  const pct = pctMatch ? Math.min(100, Math.max(10, parseFloat(pctMatch[1]!))) / 100 : 1;
+  return { width: Math.max(60, Math.round(containerW * pct)), fillWidth: true };
+}
+
+function docAncestorsOf(room: Room, parentId: string | null): Array<{ frame?: { width?: number }; styles?: Partial<Record<string, string | null>> }> {
+  const out: Array<{ frame?: { width?: number }; styles?: Partial<Record<string, string | null>> }> = [];
+  for (let cur = parentId; cur; cur = room.doc.getNode(cur)?.parentId ?? null) {
+    const n = room.doc.getNode(cur);
+    if (n) out.push({ frame: n.frame, styles: n.styles });
+  }
+  return out;
+}
+
+function storybookArgWarnings(
+  storyId: string,
+  args: Readonly<Record<string, StorybookArgValue | null | undefined>> | undefined,
+  rendered: Pick<StorybookRenderResult, 'argTypes' | 'initialArgs'>,
+): string[] {
+  if (!args) return [];
+  const known = new Set<string>([...rendered.argTypes.map((a) => a.name), ...Object.keys(rendered.initialArgs)]);
+  if (known.size === 0) return [];
+  const declaredList = [...known];
+  const declaredPreview = `${declaredList.slice(0, 12).join(', ')}${declaredList.length > 12 ? ', …' : ''}`;
+  const warnings: string[] = [];
+  for (const [key, val] of Object.entries(args)) {
+    if (val === null || val === undefined) continue;
+    if (!known.has(key)) {
+      warnings.push(`Storybook "${storyId}": unknown arg "${key}" (ignored by story). Declared args: ${declaredPreview}`);
+    }
+  }
+  return warnings;
+}
+
+async function hydrateStorybookTree(
+  room: Room,
+  services: ToolServices,
+  nodes: NodeSpec[],
+  parentId: string | null,
+): Promise<string[]> {
+  const sbUrl = room.doc.getStorybookUrl();
+  if (!sbUrl || !services.storybook) return [];
+  const baseAncestors = docAncestorsOf(room, parentId);
+  const warnings: string[] = [];
+  const visit = async (spec: NodeSpec, ancestors: Array<{ frame?: { width?: number }; styles?: Partial<Record<string, string | null>> }>) => {
+    if (spec.storybook) {
+      const { width, fillWidth } = storybookCaptureSize(room, spec.styles, ancestors);
+      const staleWidth = width !== undefined && spec.storybook.snapshot && Math.abs(spec.storybook.snapshot.width - width) > 4;
+      if (!spec.storybook.snapshot || staleWidth) {
+        const rendered = await services.storybook!.renderStory(sbUrl, spec.storybook.storyId, {
+          args: spec.storybook.args,
+          width,
+          fillWidth,
+        });
+        warnings.push(...storybookArgWarnings(spec.storybook.storyId, spec.storybook.args, rendered));
+        spec.storybook = { ...spec.storybook, snapshot: rendered.snapshot };
+      }
+    }
+    const nextAncestors = [{ frame: spec.frame, styles: spec.styles }, ...ancestors];
+    for (const child of spec.children ?? []) await visit(child, nextAncestors);
+  };
+  for (const n of nodes) await visit(n, baseAncestors);
+  return warnings;
 }
 
 /** Where rendered pages fetch fonts and images from; the renderer answers these itself from the caches. */
@@ -917,8 +1077,16 @@ export function createMcpServer(
     },
     async ({ doc, parentId, beforeId, nodes: input, model }) => {
       const { room, agent } = open(doc, model);
+      let preNodes: NodeSpec[];
+      let sbWarnings: string[] = [];
+      try {
+        preNodes = nestFlat(input, (id) => room.doc.has(id)).map(withTypes);
+        sbWarnings = await hydrateStorybookTree(room, services, preNodes, parentId);
+      } catch (err) {
+        return fail((err as Error).message);
+      }
       return mutate(room, agent, 'create_nodes', (touched, report) => {
-        const nodes = nestFlat(input, (id) => room.doc.has(id)).map(withTypes);
+        const nodes = preNodes;
         const places = nodes.map((spec) => placeOf(room, spec, parentId, beforeId));
         throwIssues([...treeIssues(nodes), ...adoptIssues(room, nodes, places)]);
         const created = nodes.map((spec, i) => createTree(room, agent.identity.origin, spec, places[i]!.parentId, places[i]!.beforeId, touched));
@@ -932,7 +1100,7 @@ export function createMcpServer(
             ? `Adding ${plural(touched.size, 'node')} to ${nameOf(room, places[0]!.parentId)}`
             : `Creating ${created.map((c) => c.name).join(', ')}`,
         });
-        const warnings = [...themeWarnings(room, touched), ...iconWarnings(room, touched), ...invokerWarnings(room, touched), ...accessibilityWarnings(room, touched)];
+        const warnings = [...sbWarnings, ...themeWarnings(room, touched), ...iconWarnings(room, touched), ...invokerWarnings(room, touched), ...accessibilityWarnings(room, touched)];
         return {
           created,
           ...(warnings.length && { warnings }),
@@ -1001,6 +1169,16 @@ export function createMcpServer(
                 .describe(
                   '{"component": "<name or id>"} turns this existing layer into an instance of that component, in place: its own text fills the props and the component\'s layers replace its own. null detaches an instance into ordinary layers under the same id; send it with only the id',
                 ),
+              storybook: strictObject({
+                storyId: z.string().optional(),
+                title: z.string().nullable().optional(),
+                args: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])).optional(),
+                snapshot: strictObject({ src: z.string(), width: z.number(), height: z.number() }).nullable().optional(),
+                live: z.boolean().optional(),
+              })
+                .nullable()
+                .optional()
+                .describe('Updates a Storybook component storyId or args (merged per key; set a key to null to clear it back to the story default). Snapshot re-captures automatically when Storybook is connected'),
             }),
           )
           .min(1),
@@ -1009,6 +1187,39 @@ export function createMcpServer(
     },
     async ({ doc, updates, model }) => {
       const { room, agent } = open(doc, model);
+      const sbUrl = room.doc.getStorybookUrl();
+      const sbWarnings: string[] = [];
+      if (sbUrl && services.storybook) {
+        try {
+          for (const u of updates) {
+            const existingNode = room.doc.getNode(u.id);
+            const current = existingNode?.storybook;
+            const widthChanged = current && u.styles?.width !== undefined && u.styles.width !== existingNode?.styles.width;
+            const storyOrArgsChanged = Boolean(
+              u.storybook && u.storybook.snapshot === undefined && (u.storybook.storyId !== undefined || u.storybook.args !== undefined),
+            );
+            if (!storyOrArgsChanged && !widthChanged) continue;
+            const merged = u.storybook
+              ? current
+                ? mergeStorybookRef(current, u.storybook as StorybookPatch)
+                : u.storybook.storyId
+                  ? {
+                      storyId: u.storybook.storyId,
+                      args: Object.fromEntries(Object.entries(u.storybook.args ?? {}).filter(([, v]) => v !== null)) as Record<string, StorybookArgValue>,
+                    }
+                  : null
+              : current ?? null;
+            if (!merged) continue;
+            const mergedStyles = { ...existingNode?.styles, ...u.styles };
+            const { width, fillWidth } = storybookCaptureSize(room, mergedStyles, docAncestorsOf(room, existingNode?.parentId ?? null));
+            const rendered = await services.storybook.renderStory(sbUrl, merged.storyId, { args: merged.args, width, fillWidth });
+            sbWarnings.push(...storybookArgWarnings(merged.storyId, u.storybook?.args, rendered));
+            u.storybook = { ...(u.storybook ?? {}), snapshot: rendered.snapshot };
+          }
+        } catch (err) {
+          return fail((err as Error).message);
+        }
+      }
       return mutate(room, agent, 'update_nodes', (touched, report) => {
         const only = updates.length === 1 ? updates[0]! : undefined;
         if (only?.text !== undefined) Object.assign(report, { kind: 'text', action: `Writing ${nameOf(room, only.id)}` });
@@ -1064,6 +1275,7 @@ export function createMcpServer(
         throwIssues(mismatched);
         const lossy = converted.some((c) => c.droppedText || c.changedLayers || c.addedAttributes);
         const warnings = [
+          ...sbWarnings,
           ...backgroundWarnings(room, updates),
           ...inheritedWarnings(room, updates),
           ...themeWarnings(room, updates.filter((u) => u.theme).map((u) => u.id)),
@@ -1739,6 +1951,79 @@ export function createMcpServer(
           content.push({ type: 'text', text: `After steps[${shot.step}]:` }, { type: 'image', data: shot.png.toString('base64'), mimeType: 'image/png' });
         }
         return { content };
+      } catch (err) {
+        return fail((err as Error).message);
+      }
+    },
+  );
+
+  server.registerTool(
+    'storybook_components',
+    {
+      title: 'Browse & inspect Storybook components',
+      description:
+        'Connects to a running Storybook server (e.g. http://localhost:6006), searches available stories, or inspects one storyId to get its real props (argTypes + initialArgs) and a ready-to-use create_nodes node. Use this before placing real Storybook components onto the canvas.',
+      inputSchema: {
+        doc: docParam,
+        url: z.string().optional().describe('Storybook server URL (e.g. "http://localhost:6006"); saved on the document when given'),
+        query: z.string().optional().describe('Filter stories by title, name, or id (substring match)'),
+        storyId: z.string().optional().describe('Inspect one story id to get its argTypes, default args, and initial 2× snapshot'),
+        model: modelParam,
+      },
+      annotations: { readOnlyHint: false },
+    },
+    async ({ doc, url, query, storyId, model }) => {
+      try {
+        const { room, agent } = open(doc, model);
+        if (!services.storybook) return fail('Storybook bridge is not available on this server');
+        const targetUrl = url ? room.doc.setStorybookUrl(url, agent.identity.origin)! : room.doc.getStorybookUrl();
+        if (!targetUrl) {
+          return fail('No Storybook URL is configured for this document yet. Pass url (e.g. "http://localhost:6006") or connect in the Components panel.');
+        }
+        const index = await services.storybook.fetchIndex(targetUrl);
+        if (storyId) {
+          const entry = index.stories.find((s) => s.id === storyId);
+          if (!entry && index.stories.length > 0) {
+            const suggestions = suggestStoryIds(storyId, index.stories);
+            return fail(
+              `Story "${storyId}" was not found in Storybook at ${index.url}.${suggestions.length ? ` Did you mean: ${suggestions.join(', ')}?` : ' Call storybook_components with a query to list available stories.'}`,
+            );
+          }
+          const rendered = await services.storybook.inspectStory(index.url, storyId);
+          return ok({
+            url: index.url,
+            story: {
+              id: storyId,
+              title: entry?.title ?? storyId,
+              name: entry?.name ?? 'Default',
+              argTypes: rendered.argTypes,
+              initialArgs: rendered.initialArgs,
+              snapshot: { src: rendered.snapshot.src, width: rendered.snapshot.width, height: rendered.snapshot.height },
+            },
+            example: {
+              type: 'frame',
+              name: entry ? `${entry.title.split('/').at(-1)} / ${entry.name}` : storyId,
+              storybook: {
+                storyId,
+                title: entry?.title ?? storyId,
+                args: rendered.initialArgs,
+              },
+            },
+          });
+        }
+        const q = query?.trim().toLowerCase() ?? '';
+        const matches = q
+          ? index.stories.filter((s) => s.title.toLowerCase().includes(q) || s.name.toLowerCase().includes(q) || s.id.toLowerCase().includes(q))
+          : index.stories;
+        const components = [...new Set(index.stories.map((s) => s.title))];
+        return ok({
+          url: index.url,
+          total: index.stories.length,
+          shown: Math.min(matches.length, 60),
+          stories: matches.slice(0, 60),
+          ...(matches.length === 0 || matches.length > 60 ? { components } : {}),
+          hint: 'Call storybook_components with a storyId to inspect its argTypes/default args, then create_nodes with {"storybook": {"storyId": "...", "args": {...}}}. Set styles.width ("100%" or "360px") to render a full-width component snapshot.',
+        });
       } catch (err) {
         return fail((err as Error).message);
       }

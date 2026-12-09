@@ -225,6 +225,31 @@ export class Renderer {
   }
 
   /**
+   * Opens a real URL (such as a local Storybook iframe) with JavaScript enabled
+   * so Storybook components can render with their own framework runtime and CSS.
+   * Close the returned context when done.
+   */
+  async openUrl(url: string, opts: { width?: number; height?: number; scale?: number } = {}): Promise<{ context: BrowserContext; page: Page }> {
+    const browser = await this.launch();
+    const context = await browser.newContext({
+      viewport: { width: Math.round(opts.width ?? 1280), height: Math.round(opts.height ?? 900) },
+      deviceScaleFactor: opts.scale ?? 2,
+      javaScriptEnabled: true,
+    });
+    try {
+      const page = await context.newPage();
+      await page.goto(url, { waitUntil: 'networkidle', timeout: 20_000 }).catch(async () => {
+        // HMR websockets keep networkidle open in dev servers; fall back to load.
+        await page.waitForLoadState('load', { timeout: 10_000 }).catch(() => undefined);
+      });
+      return { context, page };
+    } catch (err) {
+      await context.close();
+      throw err;
+    }
+  }
+
+  /**
    * Renders `html` at `width` CSS px and screenshots the artboard, or the
    * element `[data-gf-id=target]` when given. Boxes cover that element's
    * subtree to `depth` levels, relative to the screenshot's top-left.

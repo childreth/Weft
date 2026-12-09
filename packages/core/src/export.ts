@@ -6,6 +6,7 @@ import { flattenTree } from './components';
 import { compileTokensCSS, type TokenSet } from './tokens';
 import { googleFontsCSSUrl } from './fonts';
 import { assetName, loadableSrc } from './assets';
+import { mergeStorybookGlobalCss, sanitizeStorybookCss, sanitizeStorybookHtml } from './storybook';
 
 /**
  * Standalone HTML for one artboard: the same tokens, reset, inline styles and
@@ -50,6 +51,33 @@ function renderNode(node: SceneTree, isRoot: boolean, assetUrl: AssetUrl): strin
   const mark = node.source !== undefined ? `data-gf-src="${escapeAttr(node.source)}"` : `data-gf-id="${escapeAttr(node.id)}"`;
   const open = `<${node.tag} ${mark}${theme}${attrs}${styleAttr(node, isRoot)}>`;
   if (VOID_TAGS.has(node.tag)) return open;
+  if (node.storybook) {
+    const snap = node.storybook.snapshot;
+    const snapName = snap ? assetName(snap.src) : null;
+    const snapUrl = snapName ? assetUrl(snapName) : undefined;
+    const label = escapeAttr(node.storybook.title ?? node.name ?? node.storybook.storyId);
+    if (snap?.html && snap?.css) {
+      const wantsFill =
+        Boolean(node.styles.width?.trim()) ||
+        node.styles.alignSelf === 'stretch' ||
+        node.styles.flex === '1' ||
+        node.styles.flexGrow === '1';
+      const fillCss = wantsFill
+        ? '\n.weft-sb-root > * { width: 100% !important; max-width: 100% !important; box-sizing: border-box !important; }\n.weft-sb-root > * > input, .weft-sb-root > * > button, .weft-sb-root > * > select, .weft-sb-root > * > textarea { width: 100% !important; max-width: 100% !important; }'
+        : '';
+      const cleanCss = sanitizeStorybookCss(snap.css) + fillCss;
+      const cleanHtml = sanitizeStorybookHtml(snap.html);
+      return `${open}<template shadowrootmode="open"><style>${cleanCss}</style><div class="weft-sb-root">${cleanHtml}</div></template></${node.tag}>`;
+    }
+    if (snap && snapUrl) {
+      const imgW = `${snap.width}px`;
+      const imgH = node.styles.height ? '100%' : `${snap.height}px`;
+      return `${open}<img src="${escapeAttr(snapUrl)}" alt="${label}" width="${snap.width}" height="${snap.height}" style="display: block; width: ${imgW}; max-width: 100%; height: ${imgH}; object-fit: contain;"></${node.tag}>`;
+    }
+    const w = snap?.width ?? 160;
+    const h = snap?.height ?? 44;
+    return `${open}<div style="display:flex;align-items:center;justify-content:center;width:${w}px;height:${h}px;border:1px dashed #64748b;border-radius:6px;font:12px/1.2 sans-serif;color:#64748b;padding:4px 8px;box-sizing:border-box;">${escapeText(node.storybook.title ?? node.storybook.storyId)}</div></${node.tag}>`;
+  }
   const inner = node.type === 'text' ? escapeText(node.text ?? '') : node.children.map((c) => renderNode(c, false, assetUrl)).join('');
   return `${open}${inner}</${node.tag}>`;
 }
@@ -89,7 +117,9 @@ export function exportArtboardHTML(doc: GridDocument, artboardId: string, option
   const set = doc.tokenSet(options.tokens);
   const used = new Set(subtree.flatMap((n) => n.theme ?? []));
   const modes = Object.fromEntries(Object.entries(set.modes ?? {}).filter(([name]) => used.has(name)));
+  const sbGlobalCss = mergeStorybookGlobalCss(subtree.map((n) => n.storybook?.snapshot?.globalCss));
   const css = [
+    sbGlobalCss,
     compileTokensCSS({ ...set, modes }, ':root', (mode) => `[data-theme="${mode}"]`),
     'html, body { margin: 0; }',
     ARTBOARD_RESET_CSS.trim(),
