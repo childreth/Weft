@@ -80,6 +80,12 @@ const onElement = (body: string) => new Function('n', body) as (n: unknown) => u
 const IS_OPEN = onElement(`return n.matches('[open], :popover-open') && n.checkVisibility();`);
 const HAS_FOCUS = onElement(`return n === document.activeElement || n.contains(document.activeElement);`);
 const LINK_HREF = onElement(`const a = n.closest('a'); return a ? a.getAttribute('href') : null;`);
+const INERT_REASON = onElement(`
+  const modal = document.querySelector('dialog:modal');
+  if (modal && !modal.contains(n)) return 'is inert while modal dialog' + (modal.id ? ' #' + modal.id : '') + ' is open (close the dialog first)';
+  if (n.closest('[inert]')) return 'is inside an inert container';
+  return null;
+`);
 const ACTIVE_ELEMENT = `(() => {
   const a = document.activeElement;
   if (!a || a === document.body) return 'nothing';
@@ -260,9 +266,12 @@ export async function runFlow(
           case 'focus':
             await loc!.focus();
             break;
-          case 'fill':
+          case 'fill': {
+            const inertReason = (await loc!.evaluate(INERT_REASON, null, { timeout: ACTION_TIMEOUT })) as string | null;
+            if (inertReason) throw new FlowFailure(`${what} ${inertReason}`);
             await loc!.fill((step.text ?? step.value)!);
             break;
+          }
           case 'press':
             if (loc) await loc.press(step.key!);
             else await page.keyboard.press(step.key!);

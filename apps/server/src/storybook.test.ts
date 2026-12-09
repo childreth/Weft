@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { startGridServer, type GridServer } from './server';
-import { encodeStorybookProxyBase } from './storybook';
+import { encodeStorybookProxyBase, suggestStoryIds } from './storybook';
 
 /** Lightweight local HTTP server mimicking Storybook 8's `/index.json` and `/iframe.html`. */
 async function startFakeStorybook(): Promise<{ url: string; close: () => Promise<void> }> {
@@ -272,5 +272,88 @@ describe('Storybook bridge and MCP tools', () => {
     expect(data.snapshot.css).toContain('--cds-tag-bg: #d0e2ff');
     expect(data.snapshot.css).not.toContain('--cds-unused-token');
     expect(data.snapshot.css).not.toContain('--cds-g90-only');
+  }, 20_000);
+
+  it('warns on undeclared Storybook args, suggests closest storyId, and catches modal-inert fill in test_flow', async () => {
+    // 1. Fuzzy storyId matching (e.g. hyphen drift progress-bar -> progressbar).
+    expect(
+      suggestStoryIds('components-progress-bar--determinate', [
+        { id: 'components-button--default' },
+        { id: 'components-progressbar--determinate' },
+        { id: 'components-tag--operational' },
+      ]),
+    ).toEqual(['components-progressbar--determinate']);
+
+    const missing = (await client.callTool({
+      name: 'storybook_components',
+      arguments: { doc: 'sb', storyId: 'components-buton--primary' },
+    })) as { isError?: boolean; content: Array<{ text: string }> };
+    expect(missing.isError).toBe(true);
+    expect(missing.content[0]!.text).toContain('Did you mean: components-button--primary');
+
+    // 2. Unknown Storybook arg produces a clear warning listing declared args.
+    const created = (await client.callTool({
+      name: 'create_nodes',
+      arguments: {
+        doc: 'sb',
+        nodes: [
+          {
+            type: 'frame',
+            name: 'Arg Warning Board',
+            frame: { x: 600, y: 0, width: 480, height: 320, heightMode: 'hug' },
+            children: [
+              {
+                type: 'frame',
+                name: 'Button',
+                storybook: {
+                  storyId: 'components-button--primary',
+                  args: { label: 'Ok', bogusProp: 'nope' },
+                },
+              },
+              {
+                type: 'frame',
+                tag: 'button',
+                name: 'Open modal',
+                attributes: { commandfor: 'm-dlg', command: 'show-modal' },
+                children: [{ type: 'text', tag: 'span', text: 'Open modal' }],
+              },
+              {
+                type: 'frame',
+                tag: 'input',
+                name: 'Outside field',
+                attributes: { 'aria-label': 'Outside field' },
+              },
+              {
+                type: 'frame',
+                tag: 'dialog',
+                name: 'Modal',
+                attributes: { id: 'm-dlg' },
+                children: [{ type: 'text', tag: 'p', text: 'Hello modal' }],
+              },
+            ],
+          },
+        ],
+      },
+    })) as { isError?: boolean; content: Array<{ text: string }> };
+    expect(created.isError).not.toBe(true);
+    const createdJson = JSON.parse(created.content[0]!.text) as { created: Array<{ id: string }>; warnings?: string[] };
+    expect(createdJson.warnings?.some((w) => w.includes('unknown arg "bogusProp"') && w.includes('Declared args:'))).toBe(true);
+
+    // 3. test_flow fails immediately with a clear message when filling an input outside an open modal dialog.
+    const flowRes = (await client.callTool({
+      name: 'test_flow',
+      arguments: {
+        doc: 'sb',
+        id: createdJson.created[0]!.id,
+        steps: [
+          { action: 'click', target: { role: 'button', name: 'Open modal' } },
+          { action: 'fill', target: { label: 'Outside field' }, value: 'blocked' },
+        ],
+      },
+    })) as { isError?: boolean; content: Array<{ text: string }> };
+    expect(flowRes.isError).not.toBe(true);
+    const flowJson = JSON.parse(flowRes.content[0]!.text) as { passed: boolean; failedAt?: string };
+    expect(flowJson.passed).toBe(false);
+    expect(flowJson.failedAt).toContain('is inert while modal dialog #m-dlg is open');
   }, 20_000);
 });

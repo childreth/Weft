@@ -61,7 +61,7 @@ import { get3DRuntime } from './runtime3d';
 import { strictObject, styleValue } from './strict';
 import { describeTarget, FLOW_ACTIONS, FLOW_STATES, flowStepIssues, runFlow, type FlowPage } from './flow';
 import type { MeasuredLayer, Renderer, Resource } from './render';
-import type { StorybookBridge } from './storybook';
+import { StorybookBridge, suggestStoryIds, type StorybookRenderResult } from './storybook';
 import { ROOM_NAME, type Room, type RoomRegistry } from './room';
 import { readSkill, skillFiles } from './skill';
 
@@ -809,15 +809,36 @@ function docAncestorsOf(room: Room, parentId: string | null): Array<{ frame?: { 
   return out;
 }
 
+function storybookArgWarnings(
+  storyId: string,
+  args: Readonly<Record<string, StorybookArgValue | null | undefined>> | undefined,
+  rendered: Pick<StorybookRenderResult, 'argTypes' | 'initialArgs'>,
+): string[] {
+  if (!args) return [];
+  const known = new Set<string>([...rendered.argTypes.map((a) => a.name), ...Object.keys(rendered.initialArgs)]);
+  if (known.size === 0) return [];
+  const declaredList = [...known];
+  const declaredPreview = `${declaredList.slice(0, 12).join(', ')}${declaredList.length > 12 ? ', …' : ''}`;
+  const warnings: string[] = [];
+  for (const [key, val] of Object.entries(args)) {
+    if (val === null || val === undefined) continue;
+    if (!known.has(key)) {
+      warnings.push(`Storybook "${storyId}": unknown arg "${key}" (ignored by story). Declared args: ${declaredPreview}`);
+    }
+  }
+  return warnings;
+}
+
 async function hydrateStorybookTree(
   room: Room,
   services: ToolServices,
   nodes: NodeSpec[],
   parentId: string | null,
-): Promise<void> {
+): Promise<string[]> {
   const sbUrl = room.doc.getStorybookUrl();
-  if (!sbUrl || !services.storybook) return;
+  if (!sbUrl || !services.storybook) return [];
   const baseAncestors = docAncestorsOf(room, parentId);
+  const warnings: string[] = [];
   const visit = async (spec: NodeSpec, ancestors: Array<{ frame?: { width?: number }; styles?: Partial<Record<string, string | null>> }>) => {
     if (spec.storybook) {
       const { width, fillWidth } = storybookCaptureSize(room, spec.styles, ancestors);
@@ -828,6 +849,7 @@ async function hydrateStorybookTree(
           width,
           fillWidth,
         });
+        warnings.push(...storybookArgWarnings(spec.storybook.storyId, spec.storybook.args, rendered));
         spec.storybook = { ...spec.storybook, snapshot: rendered.snapshot };
       }
     }
@@ -835,6 +857,7 @@ async function hydrateStorybookTree(
     for (const child of spec.children ?? []) await visit(child, nextAncestors);
   };
   for (const n of nodes) await visit(n, baseAncestors);
+  return warnings;
 }
 
 /** Where rendered pages fetch fonts and images from; the renderer answers these itself from the caches. */
@@ -1055,9 +1078,10 @@ export function createMcpServer(
     async ({ doc, parentId, beforeId, nodes: input, model }) => {
       const { room, agent } = open(doc, model);
       let preNodes: NodeSpec[];
+      let sbWarnings: string[] = [];
       try {
         preNodes = nestFlat(input, (id) => room.doc.has(id)).map(withTypes);
-        await hydrateStorybookTree(room, services, preNodes, parentId);
+        sbWarnings = await hydrateStorybookTree(room, services, preNodes, parentId);
       } catch (err) {
         return fail((err as Error).message);
       }
@@ -1076,7 +1100,7 @@ export function createMcpServer(
             ? `Adding ${plural(touched.size, 'node')} to ${nameOf(room, places[0]!.parentId)}`
             : `Creating ${created.map((c) => c.name).join(', ')}`,
         });
-        const warnings = [...themeWarnings(room, touched), ...iconWarnings(room, touched), ...invokerWarnings(room, touched), ...accessibilityWarnings(room, touched)];
+        const warnings = [...sbWarnings, ...themeWarnings(room, touched), ...iconWarnings(room, touched), ...invokerWarnings(room, touched), ...accessibilityWarnings(room, touched)];
         return {
           created,
           ...(warnings.length && { warnings }),
@@ -1154,7 +1178,7 @@ export function createMcpServer(
               })
                 .nullable()
                 .optional()
-                .describe('Updates a Storybook component storyId or args (merged; null clears an arg). Snapshot re-captures automatically when Storybook is connected'),
+                .describe('Updates a Storybook component storyId or args (merged per key; set a key to null to clear it back to the story default). Snapshot re-captures automatically when Storybook is connected'),
             }),
           )
           .min(1),
@@ -1164,6 +1188,7 @@ export function createMcpServer(
     async ({ doc, updates, model }) => {
       const { room, agent } = open(doc, model);
       const sbUrl = room.doc.getStorybookUrl();
+      const sbWarnings: string[] = [];
       if (sbUrl && services.storybook) {
         try {
           for (const u of updates) {
@@ -1188,6 +1213,7 @@ export function createMcpServer(
             const mergedStyles = { ...existingNode?.styles, ...u.styles };
             const { width, fillWidth } = storybookCaptureSize(room, mergedStyles, docAncestorsOf(room, existingNode?.parentId ?? null));
             const rendered = await services.storybook.renderStory(sbUrl, merged.storyId, { args: merged.args, width, fillWidth });
+            sbWarnings.push(...storybookArgWarnings(merged.storyId, u.storybook?.args, rendered));
             u.storybook = { ...(u.storybook ?? {}), snapshot: rendered.snapshot };
           }
         } catch (err) {
@@ -1249,6 +1275,7 @@ export function createMcpServer(
         throwIssues(mismatched);
         const lossy = converted.some((c) => c.droppedText || c.changedLayers || c.addedAttributes);
         const warnings = [
+          ...sbWarnings,
           ...backgroundWarnings(room, updates),
           ...inheritedWarnings(room, updates),
           ...themeWarnings(room, updates.filter((u) => u.theme).map((u) => u.id)),
@@ -1956,6 +1983,12 @@ export function createMcpServer(
         const index = await services.storybook.fetchIndex(targetUrl);
         if (storyId) {
           const entry = index.stories.find((s) => s.id === storyId);
+          if (!entry && index.stories.length > 0) {
+            const suggestions = suggestStoryIds(storyId, index.stories);
+            return fail(
+              `Story "${storyId}" was not found in Storybook at ${index.url}.${suggestions.length ? ` Did you mean: ${suggestions.join(', ')}?` : ' Call storybook_components with a query to list available stories.'}`,
+            );
+          }
           const rendered = await services.storybook.inspectStory(index.url, storyId);
           return ok({
             url: index.url,

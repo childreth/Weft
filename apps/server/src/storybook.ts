@@ -47,6 +47,51 @@ interface RawStorybookIndex {
 const MAX_CACHE = 200;
 const HEX_COLOR = /^#[0-9a-f]{3,8}$/i;
 
+function levenshtein(a: string, b: string): number {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  const prev = new Array<number>(b.length + 1);
+  const curr = new Array<number>(b.length + 1);
+  for (let j = 0; j <= b.length; j++) prev[j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    curr[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j]! + 1, curr[j - 1]! + 1, prev[j - 1]! + cost);
+    }
+    for (let j = 0; j <= b.length; j++) prev[j] = curr[j]!;
+  }
+  return prev[b.length]!;
+}
+
+/** Finds the closest matching Storybook story IDs when an exact storyId is not found. */
+export function suggestStoryIds(
+  queryId: string,
+  stories: readonly Pick<StorybookStoryEntry, 'id'>[],
+  limit = 3,
+): string[] {
+  const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const qNorm = norm(queryId);
+  const qPrefix = norm(queryId.split('--')[0] ?? queryId);
+  if (!qNorm) return [];
+  const scored = stories
+    .map((s) => {
+      const sNorm = norm(s.id);
+      const sPrefix = norm(s.id.split('--')[0] ?? s.id);
+      const fullDist = levenshtein(qNorm, sNorm);
+      const prefixDist = levenshtein(qPrefix, sPrefix);
+      const samePrefix = sPrefix === qPrefix ? -10 : 0;
+      const contains = sNorm.includes(qPrefix) || qNorm.includes(sPrefix) ? -3 : 0;
+      return { id: s.id, score: fullDist + prefixDist * 0.5 + samePrefix + contains, fullDist, prefixDist };
+    })
+    .filter((x) => x.fullDist <= Math.max(5, Math.floor(qNorm.length * 0.35)) || x.prefixDist <= Math.max(2, Math.floor(qPrefix.length * 0.25)))
+    .sort((a, b) => a.score - b.score || a.id.localeCompare(b.id));
+  const best = scored[0];
+  const filtered = best && best.fullDist <= 2 ? scored.filter((x) => x.fullDist <= 4 || x.prefixDist === 0) : scored;
+  return filtered.slice(0, limit).map((x) => x.id);
+}
+
 /**
  * Runs inside Storybook's `/iframe.html` page to wait for `#storybook-root` to mount,
  * extract its `argTypes` + `initialArgs` (if Storybook's preview store is present),
@@ -830,7 +875,17 @@ export class StorybookBridge {
         domSnapshot: { html: string; css: string; globalCss: string } | null;
       };
       if (measured.storyError) {
-        throw new Error(measured.storyError);
+        let hint = '';
+        try {
+          const idx = await this.fetchIndex(url);
+          if (!idx.stories.some((s) => s.id === storyId)) {
+            const suggestions = suggestStoryIds(storyId, idx.stories);
+            if (suggestions.length) hint = ` Did you mean: ${suggestions.join(', ')}?`;
+          }
+        } catch {
+          // Keep original Storybook error if index lookup fails.
+        }
+        throw new Error(`${measured.storyError}${hint}`);
       }
       const png = await page.screenshot({
         clip: measured.box,
