@@ -146,6 +146,13 @@ export async function startGridServer(options: GridServerOptions = {}): Promise<
     storybook: new StorybookBridge(renderer, assets),
   };
   const sessions = new Map<string, AgentSession>();
+  /** Remote agent tokens that have already read the style guide, preserved across MCP reconnects. */
+  const remoteReadGuide = new Set<string>();
+  const bindRemoteGuide = (identity: AgentIdentity, remoteId: string | undefined) => {
+    if (!remoteId) return;
+    if (remoteReadGuide.has(remoteId)) identity.readStyleGuide = true;
+    identity.onReadStyleGuide = () => void remoteReadGuide.add(remoteId);
+  };
   const traces = options.traceDir ? new TraceLog(options.traceDir) : undefined;
   const mcpLog = options.mcpLogDir ? new McpLog(options.mcpLogDir, options.mcpLogConsole) : undefined;
   const assistant = new Assistant(rooms, roster, options.ollamaUrl ?? ollamaUrlFrom(process.env.OLLAMA_HOST), services, traces);
@@ -205,6 +212,7 @@ export async function startGridServer(options: GridServerOptions = {}): Promise<
 
     if (isInitializeRequest(body)) {
       const identity = agent ? roster.named(agent.name) : roster.next();
+      bindRemoteGuide(identity, agent?.id);
       const client = clientNameFromInit(body) ?? ua;
       const mcp = createMcpServer(rooms, identity, services);
       const transport = new StreamableHTTPServerTransport({
@@ -220,7 +228,11 @@ export async function startGridServer(options: GridServerOptions = {}): Promise<
 
     // Stateless fallback: a fresh server + transport per request.
     let identity = sessionless.get(owner);
-    if (!identity) sessionless.set(owner, (identity = agent ? roster.named(agent.name) : roster.next()));
+    if (!identity) {
+      identity = agent ? roster.named(agent.name) : roster.next();
+      bindRemoteGuide(identity, agent?.id);
+      sessionless.set(owner, identity);
+    }
     const mcp = createMcpServer(rooms, identity, services);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on('close', () => {

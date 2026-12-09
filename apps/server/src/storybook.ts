@@ -107,13 +107,55 @@ function rewriteEmbedHtmlPaths(html: string, baseUrl: string, proxyPrefix: strin
 
 const EXTRACT_AND_MEASURE = `async function ({ storyId, width, fillWidth }) {
   var root = document.getElementById('storybook-root') || document.getElementById('root') || document.body;
-  // Wait briefly for React/Vue/Svelte to mount into #storybook-root.
+
+  // Wait for custom elements (Lit / Carbon / Shoelace / FAST) inside #storybook-root to upgrade and finish rendering.
+  var waitCustomElements = async function () {
+    if (!root) return;
+    var seen = new Set();
+    var walkCE = function (container) {
+      var all = container.querySelectorAll ? container.querySelectorAll('*') : [];
+      for (var i = 0; i < all.length; i++) {
+        var el = all[i];
+        if (el.tagName && el.tagName.indexOf('-') !== -1) seen.add(el);
+        if (el.shadowRoot) walkCE(el.shadowRoot);
+      }
+    };
+    walkCE(root);
+    var tasks = [];
+    seen.forEach(function (el) {
+      var tag = el.tagName.toLowerCase();
+      if (window.customElements && window.customElements.whenDefined) {
+        tasks.push(Promise.race([window.customElements.whenDefined(tag), new Promise(function (r) { setTimeout(r, 1500); })]).catch(function () {}));
+      }
+      if (el.updateComplete && typeof el.updateComplete.then === 'function') {
+        tasks.push(Promise.race([el.updateComplete, new Promise(function (r) { setTimeout(r, 1500); })]).catch(function () {}));
+      }
+    });
+    if (tasks.length) await Promise.all(tasks);
+  };
+
+  // Wait for React/Vue/Svelte/Lit to mount and paint a non-zero height into #storybook-root.
   var deadline = Date.now() + 8000;
+  var contentSince = 0;
   while (Date.now() < deadline) {
+    if (document.body.classList.contains('sb-show-errordisplay') || document.body.classList.contains('sb-show-nopreview')) {
+      var errMsg = (document.getElementById('error-message') && document.getElementById('error-message').textContent || '').trim();
+      return { storyError: errMsg || ('Story "' + storyId + '" failed to render in Storybook') };
+    }
     var hasContent = root && (root.children.length > 0 || (root.textContent || '').trim().length > 0);
-    if (hasContent) break;
-    await new Promise(function (r) { setTimeout(r, 40); });
+    if (hasContent) {
+      if (!contentSince) contentSince = Date.now();
+      await waitCustomElements();
+      var rr0 = root.getBoundingClientRect();
+      if (rr0.height > 2 || Date.now() - contentSince > 1500) break;
+    }
+    await new Promise(function (r) { setTimeout(r, 50); });
   }
+  if (document.body.classList.contains('sb-show-errordisplay') || document.body.classList.contains('sb-show-nopreview')) {
+    var errMsg2 = (document.getElementById('error-message') && document.getElementById('error-message').textContent || '').trim();
+    return { storyError: errMsg2 || ('Story "' + storyId + '" failed to render in Storybook') };
+  }
+  await waitCustomElements();
   if (document.fonts && document.fonts.ready) {
     await document.fonts.ready.catch(function () {});
   }
@@ -135,7 +177,11 @@ const EXTRACT_AND_MEASURE = `async function ({ storyId, width, fillWidth }) {
 
   var measureKids = function () {
     var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    var kids = root ? Array.from(root.children) : [];
+    // Unwrap Storybook's @storybook/web-components #root-inner wrapper so intrinsic widths measure the component itself.
+    var target = (root && root.children.length === 1 && root.firstElementChild.id === 'root-inner')
+      ? root.firstElementChild
+      : root;
+    var kids = target ? Array.from(target.children) : [];
     for (var i = 0; i < kids.length; i++) {
       var kr = kids[i].getBoundingClientRect();
       if (kr.width > 0 && kr.height > 0) {
@@ -196,58 +242,25 @@ const EXTRACT_AND_MEASURE = `async function ({ storyId, width, fillWidth }) {
     rawInitialArgs = window.__WEFT_STORYBOOK_META__.initialArgs || null;
   }
 
-  // Extract sanitized HTML + matched Shadow DOM CSS + hoisted global CSS (@import/@font-face/@property).
+  // Extract sanitized HTML (including nested Web Component Shadow DOM + adoptedStyleSheets),
+  // matched active-theme CSS (with unused custom properties pruned), and hoisted global CSS.
   var domSnapshot = null;
   try {
     if (root) {
-      var clone = root.cloneNode(true);
-      clone.querySelectorAll('script, noscript, iframe, object, embed').forEach(function (el) { el.remove(); });
-      var origFields = root.querySelectorAll('input, textarea, select');
-      var cloneFields = clone.querySelectorAll('input, textarea, select');
-      for (var fi = 0; fi < origFields.length && fi < cloneFields.length; fi++) {
-        var of = origFields[fi], cf = cloneFields[fi];
-        if (of.tagName === 'INPUT') {
-          if (of.type === 'checkbox' || of.type === 'radio') {
-            if (of.checked) cf.setAttribute('checked', ''); else cf.removeAttribute('checked');
-          } else if (of.value) {
-            cf.setAttribute('value', of.value);
-          }
-        } else if (of.tagName === 'TEXTAREA') {
-          cf.textContent = of.value;
-        } else if (of.tagName === 'SELECT') {
-          var oOpts = of.querySelectorAll('option');
-          var cOpts = cf.querySelectorAll('option');
-          for (var oi = 0; oi < oOpts.length && oi < cOpts.length; oi++) {
-            if (oOpts[oi].selected) cOpts[oi].setAttribute('selected', ''); else cOpts[oi].removeAttribute('selected');
-          }
-        }
-      }
-      clone.querySelectorAll('*').forEach(function (el) {
-        for (var ai = el.attributes.length - 1; ai >= 0; ai--) {
-          var attr = el.attributes[ai];
-          var an = attr.name.toLowerCase();
-          if (an.indexOf('on') === 0) { el.removeAttribute(attr.name); continue; }
-          if ((an === 'href' || an === 'src' || an === 'action' || an === 'formaction') && /^\\s*javascript:/i.test(attr.value)) {
-            el.removeAttribute(attr.name); continue;
-          }
-          if ((an === 'src' || an === 'href') && attr.value && !/^(?:data:|https?:|#|mailto:|tel:|blob:)/i.test(attr.value)) {
-            try { el.setAttribute(attr.name, new URL(attr.value, location.href).href); } catch (_) {}
-          }
-        }
-      });
-      var snapHtml = clone.innerHTML.trim();
-
-      var elements = [root].concat(Array.from(root.querySelectorAll('*')));
+      var resolveUrls = function (cssText, baseHref) {
+        if (!baseHref || cssText.indexOf('url(') === -1) return cssText;
+        return cssText.replace(/url\\(\\s*(['"]?)([^)'"]+)\\1\\s*\\)/g, function (full, q, u) {
+          if (!u || /^(?:data:|https?:|#|blob:)/i.test(u)) return full;
+          try { return 'url("' + new URL(u, baseHref).href + '")'; } catch (_) { return full; }
+        });
+      };
+      var escHtml = function (s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); };
+      var escAttr = function (s) { return escHtml(s).replace(/"/g, '&quot;'); };
       var stripPseudos = function (sel) {
         return sel
           .replace(/::[a-zA-Z-]+(?:\\([^)]*\\))?/g, '')
           .replace(/:(?:focus-visible|focus-within|focus|hover|active|visited|target|enabled|disabled|checked|indeterminate|placeholder-shown|autofill|read-only|read-write|required|optional|user-valid|user-invalid|valid|invalid|in-range|out-of-range|popover-open|open|modal)(?![a-zA-Z0-9_-])/g, '')
           .trim();
-      };
-      var isRootSel = function (sel) { return /^(?::root|:host|html|body)(?:[\\s.,#\\[:]|$)/.test(sel.trim()); };
-      var isSbChrome = function (sel) { return /\\.sb-(?:wrapper|preparing|nopreview|errordisplay|loader|previewBlock|argstableBlock|heading|main-)/.test(sel); };
-      var remapRoot = function (sel) {
-        return sel.replace(/(^|[\\s,+~>])(?::root|html|body)(?=$|[\\s.,#\\[:>+~])/g, '$1:host');
       };
       var splitSels = function (selectorText) {
         var parts = [], depth = 0, cur = '';
@@ -261,39 +274,229 @@ const EXTRACT_AND_MEASURE = `async function ({ storyId, width, fillWidth }) {
         if (cur.trim()) parts.push(cur.trim());
         return parts;
       };
-      var selMatches = function (sel) {
-        var s = sel.trim();
-        if (!s || isSbChrome(s)) return false;
-        if (isRootSel(s)) return true;
+      // Prunes a Web Component's shadowRoot.adoptedStyleSheets to only rules matching the host or its shadow subtree.
+      var pruneShadowRules = function (rules, hostEl, srEls, baseHref) {
+        var out = [];
+        var matchShadowSel = function (rawSel) {
+          var s = rawSel.trim();
+          if (!s) return false;
+          if (s.indexOf('::slotted') !== -1) return true;
+          if (s.indexOf(':host') === 0) {
+            var hostFn = /^:host\\(([^)]*)\\)/.exec(s);
+            if (!hostFn) return true;
+            var hostCond = stripPseudos(hostFn[1]);
+            if (!hostCond) return true;
+            try { return hostEl.matches(hostCond); } catch (_) { return true; }
+          }
+          var stripped = stripPseudos(s);
+          if (!stripped) return true;
+          try {
+            for (var k = 0; k < srEls.length; k++) {
+              if (srEls[k].matches && srEls[k].matches(stripped)) return true;
+            }
+          } catch (_) {
+            var simple = stripped.replace(/:[a-zA-Z-]+\\([^()]*\\)/g, '').replace(/:[a-zA-Z-]+/g, '').trim();
+            if (!simple) return false;
+            try {
+              for (var k2 = 0; k2 < srEls.length; k2++) {
+                if (srEls[k2].matches && srEls[k2].matches(simple)) return true;
+              }
+            } catch (_) { return false; }
+          }
+          return false;
+        };
+        for (var ri = 0; ri < rules.length; ri++) {
+          var r = rules[ri];
+          if (r.type === 1) {
+            var sels = splitSels(r.selectorText || '');
+            var kept = [];
+            for (var sj = 0; sj < sels.length; sj++) {
+              if (matchShadowSel(sels[sj])) kept.push(sels[sj]);
+            }
+            if (kept.length > 0 && r.style && r.style.cssText) {
+              out.push(kept.join(', ') + ' { ' + resolveUrls(r.style.cssText, baseHref) + ' }');
+            }
+          } else if (r.type === 7) {
+            out.push(r.cssText);
+          } else if (r.cssRules && r.cssRules.length > 0) {
+            var inner = pruneShadowRules(r.cssRules, hostEl, srEls, baseHref);
+            if (inner.length > 0) {
+              var header = r.cssText.slice(0, r.cssText.indexOf('{')).trim();
+              out.push(header + ' { ' + inner.join(' ') + ' }');
+            }
+          }
+        }
+        return out;
+      };
+      var VOID_HTML = { area:1, base:1, br:1, col:1, embed:1, hr:1, img:1, input:1, link:1, meta:1, param:1, source:1, track:1, wbr:1 };
+      var SKIP_TAGS = { SCRIPT:1, NOSCRIPT:1, IFRAME:1, OBJECT:1, EMBED:1 };
+      var nestedShadowCss = [];
+      var inlineStyleTexts = [];
+
+      var serializeChildren = function (parent) {
+        var out = '';
+        var kids = parent.childNodes;
+        for (var i = 0; i < kids.length; i++) {
+          var n = kids[i];
+          if (n.nodeType === 3) {
+            out += (parent.tagName === 'STYLE') ? n.nodeValue : escHtml(n.nodeValue);
+          } else if (n.nodeType === 1) {
+            out += serializeElement(n);
+          }
+        }
+        return out;
+      };
+
+      var serializeElement = function (el) {
+        var upper = el.tagName ? el.tagName.toUpperCase() : '';
+        if (SKIP_TAGS[upper]) return '';
+        var isSvg = el.namespaceURI === 'http://www.w3.org/2000/svg';
+        var tag = isSvg ? el.tagName : upper.toLowerCase();
+
+        var attrs = '';
+        var sawChecked = false;
+        var sawValue = false;
+        for (var ai = 0; ai < el.attributes.length; ai++) {
+          var attr = el.attributes[ai];
+          var an = attr.name.toLowerCase();
+          if (an.indexOf('on') === 0) continue;
+          var val = attr.value;
+          if ((an === 'href' || an === 'src' || an === 'action' || an === 'formaction') && /^\\s*javascript:/i.test(val)) continue;
+          if ((an === 'src' || an === 'href') && val && !/^(?:data:|https?:|#|mailto:|tel:|blob:)/i.test(val)) {
+            try { val = new URL(val, location.href).href; } catch (_) {}
+          }
+          if (upper === 'INPUT' && an === 'checked') {
+            sawChecked = true;
+            if (!el.checked) continue;
+          }
+          if (upper === 'INPUT' && an === 'value') {
+            sawValue = true;
+            val = el.value;
+          }
+          if (upper === 'OPTION' && an === 'selected') {
+            if (!el.selected) continue;
+          }
+          if (an === 'style' && val) inlineStyleTexts.push(val);
+          attrs += ' ' + attr.name + '="' + escAttr(val) + '"';
+        }
+        if (upper === 'INPUT') {
+          if ((el.type === 'checkbox' || el.type === 'radio') && el.checked && !sawChecked) attrs += ' checked=""';
+          else if (el.type !== 'checkbox' && el.type !== 'radio' && el.value && !sawValue) attrs += ' value="' + escAttr(el.value) + '"';
+        }
+        if (upper === 'OPTION' && el.selected && attrs.indexOf(' selected=') === -1) attrs += ' selected=""';
+
+        if (!isSvg && VOID_HTML[tag]) return '<' + tag + attrs + '>';
+
+        var inner = '';
+        if (el.shadowRoot) {
+          var adoptedParts = [];
+          var srEls = Array.from(el.shadowRoot.querySelectorAll('*'));
+          try {
+            var adopted = el.shadowRoot.adoptedStyleSheets || [];
+            for (var si = 0; si < adopted.length; si++) {
+              var pruned = pruneShadowRules(adopted[si].cssRules, el, srEls, adopted[si].href || location.href);
+              if (pruned.length > 0) adoptedParts.push(pruned.join('\\n'));
+            }
+          } catch (_) {}
+          var shadowCss = adoptedParts.join('\\n').replace(/<\\/style/gi, '<\\\\/style');
+          if (shadowCss) nestedShadowCss.push(shadowCss);
+          // Also capture inline <style> inside shadowRoot for var(--*) scanning.
+          var srStyles = el.shadowRoot.querySelectorAll('style');
+          for (var ssi = 0; ssi < srStyles.length; ssi++) {
+            if (srStyles[ssi].textContent) nestedShadowCss.push(srStyles[ssi].textContent);
+          }
+          inner += '<template shadowrootmode="open">' +
+            (shadowCss ? '<style>' + shadowCss + '</style>' : '') +
+            serializeChildren(el.shadowRoot) +
+            '</template>';
+        }
+        if (upper === 'TEXTAREA') {
+          inner += escHtml(el.value || '');
+        } else {
+          inner += serializeChildren(el);
+        }
+        return '<' + tag + attrs + '>' + inner + '</' + tag + '>';
+      };
+
+      var snapHtml = serializeChildren(root).trim();
+
+      var elements = [root].concat(Array.from(root.querySelectorAll('*')));
+      var isSbChrome = function (sel) { return /\\.sb-(?:wrapper|preparing|nopreview|errordisplay|loader|previewBlock|argstableBlock|heading|main-)/.test(sel); };
+      // Check if selector has a top-level combinator (outside [...] and (...)).
+      var firstCombinatorIndex = function (sel) {
+        var depth = 0;
+        for (var i = 0; i < sel.length; i++) {
+          var ch = sel[i];
+          if (ch === '(' || ch === '[') depth++;
+          else if (ch === ')' || ch === ']') depth = Math.max(0, depth - 1);
+          else if (depth === 0 && (ch === ' ' || ch === '>' || ch === '+' || ch === '~')) return i;
+        }
+        return -1;
+      };
+      var matchAndRemapSelector = function (rawSel) {
+        var s = rawSel.trim();
+        if (!s || isSbChrome(s)) return null;
+        var rootMatch = /^(:root|:host|html|body)(?=$|[\\s.,#\\[:>+~])/.exec(s);
+        if (rootMatch) {
+          var comb = firstCombinatorIndex(s);
+          if (comb === -1) {
+            // Pure root selector (e.g. :root, :root[storybook-carbon-theme="g90"], body.dark): only keep if active!
+            if (rootMatch[1] === ':host') return ':host';
+            var targetEl = rootMatch[1] === 'body' ? document.body : document.documentElement;
+            try {
+              var strippedRoot = stripPseudos(s);
+              if (strippedRoot && targetEl.matches(strippedRoot)) return ':host';
+            } catch (_) {}
+            return null;
+          } else {
+            // Descendant selector starting at :root/html/body (e.g. html[theme="white"] .btn).
+            var prefix = s.slice(0, comb).trim();
+            var rest = s.slice(comb);
+            if (rootMatch[1] !== ':host') {
+              var pTarget = rootMatch[1] === 'body' ? document.body : document.documentElement;
+              try {
+                if (!pTarget.matches(stripPseudos(prefix))) return null;
+              } catch (_) { return null; }
+            }
+            var strippedFull = stripPseudos(s);
+            try {
+              for (var ek = 0; ek < elements.length; ek++) {
+                if (elements[ek].matches && elements[ek].matches(strippedFull)) return ':host' + rest;
+              }
+            } catch (_) {}
+            return null;
+          }
+        }
         var stripped = stripPseudos(s);
-        if (!stripped) return true;
+        if (!stripped) return s;
         try {
           for (var ei = 0; ei < elements.length; ei++) {
-            if (elements[ei].matches && elements[ei].matches(stripped)) return true;
+            if (elements[ei].matches && elements[ei].matches(stripped)) return s;
           }
         } catch (_) {
           var simplified = stripped.replace(/:[a-zA-Z-]+\\([^()]*\\)/g, '').replace(/:[a-zA-Z-]+/g, '').trim();
-          if (!simplified) return false;
+          if (!simplified) return null;
           try {
             for (var ej = 0; ej < elements.length; ej++) {
-              if (elements[ej].matches && elements[ej].matches(simplified)) return true;
+              if (elements[ej].matches && elements[ej].matches(simplified)) return s;
             }
-          } catch (_) { return false; }
+          } catch (_) { return null; }
         }
-        return false;
-      };
-      var resolveUrls = function (cssText, baseHref) {
-        if (!baseHref || cssText.indexOf('url(') === -1) return cssText;
-        return cssText.replace(/url\\(\\s*(['"]?)([^)'"]+)\\1\\s*\\)/g, function (full, q, u) {
-          if (!u || /^(?:data:|https?:|#|blob:)/i.test(u)) return full;
-          try { return 'url("' + new URL(u, baseHref).href + '")'; } catch (_) { return full; }
-        });
+        return null;
       };
 
-      var scopedParts = [];
+      // Collect structured rules so we can prune unused --* custom properties in :host rules cleanly.
       var globalParts = [];
       var usedKeyframes = new Set();
       var allKeyframes = new Map();
+      var nonVarCssTexts = [];
+      var varDefs = new Map(); // varName -> Set of value strings (for transitive var(--*) closure)
+
+      var collectVarRefs = function (text, into) {
+        var re = /var\\(\\s*(--[a-zA-Z0-9_-]+)/g;
+        var m;
+        while ((m = re.exec(text)) !== null) into.add(m[1]);
+      };
 
       var walkRules = function (rules, baseHref) {
         var out = [];
@@ -303,12 +506,33 @@ const EXTRACT_AND_MEASURE = `async function ({ storyId, width, fillWidth }) {
             var sels = splitSels(r.selectorText || '');
             var kept = [];
             for (var sj = 0; sj < sels.length; sj++) {
-              if (selMatches(sels[sj])) kept.push(remapRoot(sels[sj]));
+              var mapped = matchAndRemapSelector(sels[sj]);
+              if (mapped && kept.indexOf(mapped) === -1) kept.push(mapped);
             }
-            if (kept.length > 0 && r.style && r.style.cssText) {
+            if (kept.length > 0 && r.style && r.style.length > 0) {
               var anim = r.style.animationName || r.style.animation;
               if (anim) anim.split(/[\\s,]+/).forEach(function (tok) { if (tok) usedKeyframes.add(tok); });
-              out.push(kept.join(', ') + ' { ' + resolveUrls(r.style.cssText, baseHref) + ' }');
+              var hostOnly = kept.every(function (k) { return k === ':host'; });
+              if (hostOnly) {
+                var decls = [];
+                for (var di = 0; di < r.style.length; di++) {
+                  var prop = r.style[di];
+                  var val = resolveUrls(r.style.getPropertyValue(prop), baseHref);
+                  var prio = r.style.getPropertyPriority(prop);
+                  if (prop.indexOf('--') === 0) {
+                    if (!varDefs.has(prop)) varDefs.set(prop, []);
+                    varDefs.get(prop).push(val);
+                  } else {
+                    nonVarCssTexts.push(val);
+                  }
+                  decls.push({ prop: prop, val: val, prio: prio });
+                }
+                out.push({ kind: 'host', decls: decls });
+              } else {
+                var body = resolveUrls(r.style.cssText, baseHref);
+                nonVarCssTexts.push(body);
+                out.push({ kind: 'raw', text: kept.join(', ') + ' { ' + body + ' }' });
+              }
             }
           } else if (r.type === 5) {
             var ff = resolveUrls(r.cssText, baseHref);
@@ -321,15 +545,16 @@ const EXTRACT_AND_MEASURE = `async function ({ storyId, width, fillWidth }) {
             var inner = walkRules(r.cssRules, baseHref);
             if (inner.length > 0) {
               var header = r.cssText.slice(0, r.cssText.indexOf('{')).trim();
-              out.push(header + ' { ' + inner.join(' ') + ' }');
+              out.push({ kind: 'group', header: header, inner: inner });
             }
           } else if (r.cssText && r.cssText.trimStart().indexOf('@layer ') === 0) {
-            out.push(r.cssText);
+            out.push({ kind: 'raw', text: r.cssText });
           }
         }
         return out;
       };
 
+      var sheetTrees = [];
       for (var shi = 0; shi < document.styleSheets.length; shi++) {
         var sheet = document.styleSheets[shi];
         var owner = sheet.ownerNode;
@@ -338,10 +563,57 @@ const EXTRACT_AND_MEASURE = `async function ({ storyId, width, fillWidth }) {
           if (!sheet.cssRules) continue;
           var baseHref = sheet.href || location.href;
           var rulesOut = walkRules(sheet.cssRules, baseHref);
-          if (rulesOut.length > 0) scopedParts.push(rulesOut.join('\\n'));
+          if (rulesOut.length > 0) sheetTrees.push(rulesOut);
         } catch (_) {
           if (sheet.href) globalParts.push('@import url("' + sheet.href + '");');
         }
+      }
+
+      // Compute transitive closure of var(--*) custom properties referenced anywhere in scoped CSS, nested Shadow DOM, or inline styles.
+      var usedVars = new Set();
+      for (var nvi = 0; nvi < nonVarCssTexts.length; nvi++) collectVarRefs(nonVarCssTexts[nvi], usedVars);
+      for (var nsi = 0; nsi < nestedShadowCss.length; nsi++) collectVarRefs(nestedShadowCss[nsi], usedVars);
+      for (var isi = 0; isi < inlineStyleTexts.length; isi++) collectVarRefs(inlineStyleTexts[isi], usedVars);
+      allKeyframes.forEach(function (cssText, name) {
+        if (usedKeyframes.has(name)) collectVarRefs(cssText, usedVars);
+      });
+      for (var pass = 0; pass < 10; pass++) {
+        var before = usedVars.size;
+        usedVars.forEach(function (v) {
+          var vals = varDefs.get(v);
+          if (vals) {
+            for (var vi = 0; vi < vals.length; vi++) collectVarRefs(vals[vi], usedVars);
+          }
+        });
+        if (usedVars.size === before) break;
+      }
+
+      var emitTree = function (nodes) {
+        var out = [];
+        for (var i = 0; i < nodes.length; i++) {
+          var item = nodes[i];
+          if (item.kind === 'raw') {
+            out.push(item.text);
+          } else if (item.kind === 'host') {
+            var keptDecls = [];
+            for (var d = 0; d < item.decls.length; d++) {
+              var decl = item.decls[d];
+              if (decl.prop.indexOf('--') === 0 && !usedVars.has(decl.prop)) continue;
+              keptDecls.push(decl.prop + ': ' + decl.val + (decl.prio ? ' !' + decl.prio : '') + ';');
+            }
+            if (keptDecls.length > 0) out.push(':host { ' + keptDecls.join(' ') + ' }');
+          } else if (item.kind === 'group') {
+            var inner = emitTree(item.inner);
+            if (inner.length > 0) out.push(item.header + ' { ' + inner.join(' ') + ' }');
+          }
+        }
+        return out;
+      };
+
+      var scopedParts = [];
+      for (var sti = 0; sti < sheetTrees.length; sti++) {
+        var emitted = emitTree(sheetTrees[sti]);
+        if (emitted.length > 0) scopedParts.push(emitted.join('\\n'));
       }
 
       allKeyframes.forEach(function (cssText, name) {
@@ -551,11 +823,15 @@ export class StorybookBridge {
     });
     try {
       const measured = (await page.evaluate(`(${EXTRACT_AND_MEASURE})(${JSON.stringify({ storyId, width, fillWidth })})`)) as {
+        storyError?: string;
         box: { x: number; y: number; width: number; height: number };
         rawArgTypes: Record<string, Record<string, unknown>> | null;
         rawInitialArgs: Record<string, unknown> | null;
         domSnapshot: { html: string; css: string; globalCss: string } | null;
       };
+      if (measured.storyError) {
+        throw new Error(measured.storyError);
+      }
       const png = await page.screenshot({
         clip: measured.box,
         omitBackground: true,

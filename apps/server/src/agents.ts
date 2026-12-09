@@ -14,7 +14,15 @@ export class AgentIdentity {
   private model: string | null = null;
   client: string | null = null;
   /** Read the design skill's style guide. Kept here, not per MCP server, because sessionless clients get a fresh server per request. */
-  readStyleGuide = false;
+  private _readStyleGuide = false;
+  onReadStyleGuide?: () => void;
+  get readStyleGuide(): boolean {
+    return this._readStyleGuide;
+  }
+  set readStyleGuide(v: boolean) {
+    this._readStyleGuide = v;
+    if (v) this.onReadStyleGuide?.();
+  }
   readonly presences = new Set<AgentPresence>();
 
   constructor(

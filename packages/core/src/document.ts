@@ -1901,7 +1901,11 @@ export class GridDocument {
     const y = this.requireY(id);
     const scene = this.scene();
     const node = scene.node(id)!;
-    if (node.instance) throw new GridError(`"${node.name}" (${id}) is already an instance: set its props, or detach it first (instance: null)`);
+    if (node.instance) {
+      throw new GridError(
+        `"${node.name}" (${id}) is already an instance: set its props directly with {"id": "${id}", "props": {...}}, or detach it first (instance: null)`,
+      );
+    }
     if (node.storybook) throw new GridError(`"${node.name}" (${id}) is a Storybook component, so it can't be converted to a Weft instance`);
     if (node.parentId === null) throw new GridError("An artboard can't be an instance: convert a frame inside it");
     if (node.component) {

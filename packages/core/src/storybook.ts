@@ -95,7 +95,8 @@ export function sanitizeStorybookHtml(raw: string): string {
     .replace(/<(script|noscript|iframe|object|embed)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
     .replace(/<(script|noscript|iframe|object|embed)\b[^>]*\/?>/gi, '')
     .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/(\b(?:href|src|action|formaction)\s*=\s*["'])\s*javascript:[^"']*(["'])/gi, '$1#$2');
+    .replace(/(\b(?:href|src|action|formaction)\s*=\s*["'])\s*javascript:[^"']*(["'])/gi, '$1#$2')
+    .replace(/url\(\s*(['"]?)\s*javascript:[^)]*\)/gi, 'url()');
 }
 
 /** Prevents `<style>` tag breakout and strips `javascript:` inside CSS `url(...)`. */

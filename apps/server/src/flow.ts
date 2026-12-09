@@ -107,7 +107,7 @@ export function flowStepIssues(steps: readonly FlowStep[]): string[] {
     const t = s.target;
     if (NEEDS_TARGET.has(s.action) && !(t && (t.id || t.role || t.label || t.text))) issues.push(`${at}: needs a target (id, role with name, label or text)`);
     if (t?.name && !t.role) issues.push(`${at}: target.name goes with target.role (e.g. {"role": "button", "name": "Save"})`);
-    if (s.action === 'fill' && s.text === undefined) issues.push(`${at}: needs text`);
+    if (s.action === 'fill' && s.text === undefined && s.value === undefined) issues.push(`${at}: needs text`);
     if (s.action === 'press' && !s.key) issues.push(`${at}: needs key (Enter, Escape, Tab…)`);
     if (s.action === 'select' && s.value === undefined) issues.push(`${at}: needs value (an option's label or value)`);
     if (s.action === 'expect' && !s.state && s.text === undefined && s.value === undefined) issues.push(`${at}: needs state, text or value`);
@@ -261,7 +261,7 @@ export async function runFlow(
             await loc!.focus();
             break;
           case 'fill':
-            await loc!.fill(step.text!);
+            await loc!.fill((step.text ?? step.value)!);
             break;
           case 'press':
             if (loc) await loc.press(step.key!);

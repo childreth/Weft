@@ -56,6 +56,29 @@ async function startFakeStorybook(): Promise<{ url: string; close: () => Promise
       const bg = variant === 'danger' ? '#dc2626' : variant === 'ghost' ? 'transparent' : '#4f46e5';
       const color = variant === 'ghost' ? '#1e293b' : '#ffffff';
       const border = variant === 'ghost' ? '1px solid #cbd5e1' : 'none';
+      if (id === 'components-wctag--default') {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        return void res.end(`<!doctype html>
+<html theme="white"><head><title>Storybook</title><style>
+  :root[theme="white"] { --cds-tag-bg: #d0e2ff; --cds-tag-fg: #0043ce; --cds-unused-token: #ff00ff; }
+  :root[theme="g90"] { --cds-tag-bg: #0043ce; --cds-tag-fg: #ffffff; --cds-g90-only: #111; }
+</style></head><body>
+<div id="storybook-root"><div id="root-inner"><wc-tag>${label}</wc-tag></div></div>
+<script>
+setTimeout(() => {
+  customElements.define('wc-tag', class extends HTMLElement {
+    connectedCallback() {
+      const sr = this.attachShadow({ mode: 'open' });
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync('.pill { display: inline-flex; padding: 4px 10px; border-radius: 999px; background: var(--cds-tag-bg); color: var(--cds-tag-fg); font: 600 12px/1.2 sans-serif; }');
+      sr.adoptedStyleSheets = [sheet];
+      sr.innerHTML = '<span class="pill"><slot></slot></span>';
+    }
+  });
+}, 80);
+</script>
+</body></html>`);
+      }
       res.writeHead(200, {
         'content-type': 'text/html; charset=utf-8',
         'x-frame-options': 'SAMEORIGIN',
@@ -228,4 +251,26 @@ describe('Storybook bridge and MCP tools', () => {
     const badRes = await fetch(`${server.httpUrl}/storybook/embed/not-valid-base/iframe.html`);
     expect(badRes.status).toBe(400);
   });
+
+  it('serializes async Web Component Shadow DOM + adoptedStyleSheets and prunes inactive/unused theme vars', async () => {
+    const res = await fetch(`${server.httpUrl}/storybook/render`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url: sb.url, storyId: 'components-wctag--default', args: { label: 'Carbon Tag' } }),
+    });
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as { snapshot: { width: number; height: number; html?: string; css?: string } };
+    // Waited for async custom element upgrade & unwrapped #root-inner so box is tight (not 380x1).
+    expect(data.snapshot.height).toBeGreaterThanOrEqual(16);
+    expect(data.snapshot.width).toBeLessThan(200);
+    // Serialized nested Declarative Shadow DOM with adoptedStyleSheets.
+    expect(data.snapshot.html).toContain('<template shadowrootmode="open">');
+    expect(data.snapshot.html).toContain('var(--cds-tag-bg)');
+    expect(data.snapshot.html).toContain('<slot></slot>');
+    expect(data.snapshot.html).toContain('Carbon Tag');
+    // Kept active theme vars referenced by nested Shadow DOM, pruned inactive g90 theme & unused vars!
+    expect(data.snapshot.css).toContain('--cds-tag-bg: #d0e2ff');
+    expect(data.snapshot.css).not.toContain('--cds-unused-token');
+    expect(data.snapshot.css).not.toContain('--cds-g90-only');
+  }, 20_000);
 });

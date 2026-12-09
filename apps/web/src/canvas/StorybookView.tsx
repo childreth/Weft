@@ -51,6 +51,28 @@ const SHADOW_FILL_CSS = [
 
 const SHADOW_EDIT_GUARD_CSS = '.weft-sb-root { pointer-events: none !important; user-select: none !important; }';
 
+/** Sets sanitized HTML while hydrating nested `<template shadowrootmode="open">` (for Web Components like Carbon/Shoelace). */
+function setDeclarativeHtml(container: HTMLElement, html: string): void {
+  const unsafe = container as HTMLElement & { setHTMLUnsafe?: (s: string) => void };
+  if (typeof unsafe.setHTMLUnsafe === 'function') {
+    unsafe.setHTMLUnsafe(html);
+    return;
+  }
+  container.innerHTML = html;
+  const hydrate = (root: ParentNode) => {
+    for (const tmpl of Array.from(root.querySelectorAll<HTMLTemplateElement>('template[shadowrootmode]'))) {
+      const mode = tmpl.getAttribute('shadowrootmode');
+      const parent = tmpl.parentElement;
+      if (!parent || (mode !== 'open' && mode !== 'closed')) continue;
+      const sr = parent.shadowRoot ?? parent.attachShadow({ mode });
+      sr.appendChild(tmpl.content.cloneNode(true));
+      tmpl.remove();
+      hydrate(sr);
+    }
+  };
+  hydrate(container);
+}
+
 /**
  * Renders a Storybook component's extracted HTML + CSS inside an isolated Shadow Root:
  * - Zero iframes, crisp vector text at any zoom, unclipped focus rings & shadows, real Tab order.
@@ -101,7 +123,7 @@ function StorybookShadowHost({
       sr.appendChild(rootEl);
     }
     if (lastHtmlRef.current !== html) {
-      rootEl.innerHTML = sanitizeStorybookHtml(html);
+      setDeclarativeHtml(rootEl, sanitizeStorybookHtml(html));
       lastHtmlRef.current = html;
     }
   }, [html, css, fillWidth, interacting]);
