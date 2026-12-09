@@ -29,6 +29,8 @@ URL parameters:
 
 **Images:** paste an image, drop image files on the canvas, or use **Image** in the tool rail (top-left of the canvas). They go into the selected layer (or where you drop them, with the same insertion line as a layer drag); on the empty canvas each gets its own artboard. PNG, JPEG, WebP, GIF and AVIF up to 10 MB. The server keeps one copy of each file in `.weft-data/assets/`, named by its SHA-256, and the layer is an `img` whose `src` is `asset:<sha256>.<ext>`, with its width and height so the layout keeps its shape. The Inspector shows the image, asks for alt text (empty means decorative) and can **Replace…** the file. **Save** embeds the images a document uses, **Open…** stores them again (checking each against its name), and **Export HTML** inlines them as data URIs, so both stand alone. Remote image URLs are never loaded by a document; agents bring one in with `import_image`, which stores it the same way.
 
+**Storybook components:** connect any local or hosted Storybook (e.g. `http://localhost:6006`, a hosted shadcn/ui or IBM Carbon Storybook, or `pnpm storybook:example` for the built-in zero-dependency fixture) in the **Components** tab of the left sidebar. Weft reads `/index.json`, extracts each story's `argTypes` and default args, and captures both a sanitized **HTML + pruned CSS Shadow DOM snapshot** (supporting Tailwind, CSS modules, and nested Web Component Shadow DOM / `adoptedStyleSheets`) and a 2× transparent PNG fallback. Layers render directly inside isolated Shadow Roots in both Edit and Interact modes with no per-component iframes (crisp vector text, unclipped focus rings and shadows, native input typing and tab order, Declarative Shadow DOM in **Export HTML**, and offline `.weft` saves). Use the Inspector to switch stories, edit props, toggle **Live JS iframe** for JS-stateful widgets, or click **↻** in the Components tab to refresh all Storybook layers from the server.
+
 ![The Weft editor: layers, a dark-mode mobile dashboard artboard with an agent cursor, and the Inspector](docs/images/editor.jpg)
 
 ## Connect an AI agent (MCP)
@@ -53,8 +55,8 @@ The repo's `.mcp.json` already registers it for Claude Code. Agents are told to 
 | `get_layout` | Real rendered boxes and computed styles (from the open editor, or measured headless when none is) |
 | `get_screenshot` | PNG of an artboard or node plus its child boxes, rendered in headless Chromium with no editor open; `width` renders at another width (e.g. 390 for mobile); `image: false` returns only the boxes |
 | `read_skill` | Weft's design skill for agents: layout recipes, style and taste rules, how to check work. No path returns the whole guide; a path returns one file (also served as `weft://skill/*` resources) |
-| `create_nodes` | Create node subtrees or new artboards, atomically (with optional `breakpoints` and `states` overrides), nested or as a flat list (`key` / `parent`); `component: true` makes a layer a component, `bind` exposes a text layer's text, a style property or an attribute as a prop, and `instance` places one by name or id with its `props`. Returns warnings, including accessibility problems in what it made. `adopt` on a new node wraps existing layers (with no `parentId`, the wrapper goes where the first one was) |
-| `update_nodes` | Patch names, text, styles, breakpoint overrides, attributes, frames; mark or unmark a component, bind a prop, set an instance's `props`, turn an existing layer into an instance in place (`instance: { component }`; its text, bound styles and bound attributes fill the props), or detach an instance (`instance: null`). Returns warnings, including accessibility problems involving what it changed |
+| `create_nodes` | Create node subtrees or new artboards, atomically (with optional `breakpoints` and `states` overrides), nested or as a flat list (`key` / `parent`); `component: true` makes a layer a component, `bind` exposes a text layer's text, a style property or an attribute as a prop, `instance` places one by name or id with its `props`, and `storybook` places a live Storybook component (`{ storyId, args }`, auto-capturing its Shadow DOM + PNG snapshot). Returns warnings, including accessibility problems and undeclared Storybook args. `adopt` on a new node wraps existing layers (with no `parentId`, the wrapper goes where the first one was) |
+| `update_nodes` | Patch names, text, styles, breakpoint overrides, attributes, frames; mark or unmark a component, bind a prop, set an instance's `props`, turn an existing layer into an instance in place (`instance: { component }`; its text, bound styles and bound attributes fill the props), detach an instance (`instance: null`), or update a Storybook layer's `storyId`/`args`/`live` (re-capturing automatically). Returns warnings, including accessibility problems involving what it changed |
 | `move_node` | Reparent or reorder |
 | `duplicate_node` | Deep-copy a node; clone an artboard at another width (`frame: {width: 390}`) beside the original. Returns `ids`, mapping every original node to its copy |
 | `align_nodes` | Align left/center/right/top/middle/bottom: artboards by frame, elements via flex/grid CSS (`justifyContent`, `alignSelf`, `justifySelf`) |
@@ -67,6 +69,7 @@ The repo's `.mcp.json` already registers it for Claude Code. Agents are told to 
 | `import_model` | Fetch a binary glTF 2.0 (`.glb`) model from a public http(s) URL into the asset store (same address checks as `import_image`, up to 50 MB) and return its `src` (`asset:….glb`) and a `<weft-3d>` node to copy |
 | `import_image` | Fetch an image from a public http(s) URL into the image store and return its `src` (`asset:…`), pixel size and an `img` node to copy. The bytes never pass through the model, and the image is local afterwards. Addresses on this machine or a private network are refused |
 | `import_file` | Add the artboards (and fonts) from a saved `.weft` document's JSON, beside the existing ones, in one undoable step |
+| `storybook_components` | Connect a Storybook URL to the document, search `/index.json` stories by `query`, or inspect a `storyId` to get its `argTypes`, `initialArgs`, snapshot dimensions, and a ready-to-use `create_nodes` snippet (with fuzzy `Did you mean:` suggestions when a story id doesn't match) |
 
 ### Remote agents (e.g. Muse, GrokBot)
 
@@ -99,7 +102,8 @@ The prompt bar at the bottom of the canvas edits the document with a model runni
 ```
 packages/core   Framework-free scene graph: schema, GridDocument commands, history, W3C tokens
 apps/web        Vite + React editor: canvas (shadow-DOM artboards), overlay, panels
-apps/server     Local Node process: Yjs sync + presence, browser RPC, MCP, local-model assist, persistence
+apps/server     Local Node process: Yjs sync + presence, browser RPC, MCP, Storybook bridge, local-model assist, persistence
+examples        Zero-dependency local Storybook fixture (`pnpm storybook:example`)
 evals           Prompts and a results log for testing how well agents build in Weft; replay evals for local models
 ```
 
@@ -110,6 +114,7 @@ Documents persist to `.weft-data/` (`<name>.ydoc` plus a readable `<name>.weft.j
 | Command | Purpose |
 |---|---|
 | `pnpm dev` | Server and editor |
+| `pnpm storybook:example` | Built-in local Storybook fixture on `http://localhost:6006` |
 | `pnpm test` | Unit tests (core and server, vitest) |
 | `pnpm test:e2e` | Playwright against the editor (screenshots in `apps/web/test-results/`) |
 | `pnpm typecheck` | Typecheck every package |
