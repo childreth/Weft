@@ -1,6 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { docName, mode, scene } from '../editor/editor';
-import { listModels, resetAssist, sendPrompt, undoAssistTurn, type AssistEvent, type AssistModel, type SpeechModel, type ThinkChoice } from '../editor/assist';
+import {
+  listModels,
+  resetAssist,
+  saveOpenAIEndpoint,
+  sendPrompt,
+  undoAssistTurn,
+  type AssistEvent,
+  type AssistModel,
+  type OpenAIEndpointInfo,
+  type SpeechModel,
+  type ThinkChoice,
+} from '../editor/assist';
 import { speak, stopSpeaking, useSpeaking, voiceLabel, type SpeechChoice } from '../editor/speech';
 import { useEditor } from '../editor/store';
 import { Markdown } from './Markdown';
@@ -28,7 +39,12 @@ const TOOL_LABELS: Record<string, string> = {
   select_nodes: 'Selected the result',
   read_skill: 'Read the design guide',
   get_screenshot: 'Took a screenshot',
+  storybook_components: 'Browsed Storybook',
 };
+
+const modelKey = (m: Pick<AssistModel, 'name' | 'provider'>) => (m.provider === 'openai' ? `openai::${m.name}` : m.name);
+const findModel = (list: AssistModel[] | null, key: string) =>
+  list?.find((m) => modelKey(m) === key) ?? list?.find((m) => m.name === key);
 
 const MODEL_KEY = 'weft:assist-model';
 const SPEAK_KEY = 'weft:assist-speak';
@@ -128,6 +144,13 @@ function AssistPrompt() {
   const selection = useEditor((s) => s.selection);
   const [models, setModels] = useState<AssistModel[] | null>(null);
   const [modelsError, setModelsError] = useState<string | null>(null);
+  const [openai, setOpenai] = useState<OpenAIEndpointInfo | null>(null);
+  const [openaiError, setOpenaiError] = useState<string | null>(null);
+  const [endpointOpen, setEndpointOpen] = useState(false);
+  const [endpointUrl, setEndpointUrl] = useState('http://127.0.0.1:8888');
+  const [endpointKey, setEndpointKey] = useState('');
+  const [endpointBusy, setEndpointBusy] = useState(false);
+  const [endpointMsg, setEndpointMsg] = useState<string | null>(null);
   const [model, setModel] = useState<string>('');
   const [text, setText] = useState('');
   const [entries, setEntries] = useState<Entry[]>([]);
@@ -148,23 +171,90 @@ function AssistPrompt() {
   const speakRef = useRef({ on: false, choice });
   speakRef.current = { on: speakOn && !!activeSpeech, choice };
 
-  const loadModels = async () => {
-    const { models: found, speech: info, error } = await listModels();
+  const applyModels = (found: AssistModel[], preferProvider?: 'openai' | 'ollama') => {
     setModels(found);
-    setSpeech(info);
-    setModelsError(error ?? null);
     setModel((current) => {
-      const names = found.map((m) => m.name);
-      if (names.includes(current)) return current;
+      if (preferProvider) {
+        const picked = found.find((m) => (m.provider ?? 'ollama') === preferProvider);
+        if (picked) {
+          const k = modelKey(picked);
+          remember(MODEL_KEY, k);
+          return k;
+        }
+      }
+      const existing = findModel(found, current);
+      if (existing) return modelKey(existing);
       const previous = saved(MODEL_KEY);
+      const prevMatch = previous ? findModel(found, previous) : undefined;
       // Offline-first: a cloud model is only picked when the user chose it.
-      return previous && names.includes(previous) ? previous : (found.find((m) => !m.cloud) ?? found[0])?.name ?? '';
+      const fallback = prevMatch ?? found.find((m) => !m.cloud) ?? found[0];
+      return fallback ? modelKey(fallback) : '';
     });
+  };
+
+  const loadModels = async () => {
+    const { models: found, speech: info, openai: ep, error, openaiError: epErr } = await listModels();
+    setSpeech(info);
+    setOpenai(ep);
+    setOpenaiError(epErr ?? null);
+    if (ep?.url) setEndpointUrl(ep.url.replace(/\/v1$/i, ''));
+    setModelsError(error ?? null);
+    applyModels(found);
   };
   useEffect(() => {
     void loadModels();
     return stopSpeaking;
   }, []);
+
+  const connectEndpoint = async (e: FormEvent) => {
+    e.preventDefault();
+    setEndpointBusy(true);
+    setEndpointMsg(null);
+    try {
+      const res = await saveOpenAIEndpoint({
+        url: endpointUrl.trim(),
+        ...(endpointKey.trim() ? { apiKey: endpointKey.trim() } : {}),
+      });
+      if (res.error) {
+        setEndpointMsg(res.error);
+        return;
+      }
+      setOpenai(res.openai);
+      setOpenaiError(res.openaiError ?? null);
+      setEndpointKey('');
+      const openaiCount = res.models.filter((m) => m.provider === 'openai').length;
+      if (res.openaiError) {
+        setEndpointMsg(res.openaiError);
+      } else {
+        setModelsError(null);
+        applyModels(res.models, openaiCount > 0 ? 'openai' : undefined);
+        setEndpointMsg(
+          openaiCount > 0
+            ? `Connected to ${res.openai?.label ?? 'API'} · ${openaiCount} model${openaiCount === 1 ? '' : 's'}`
+            : `Connected to ${res.openai?.label ?? 'API'}, but no model is loaded yet`,
+        );
+      }
+    } catch (err) {
+      setEndpointMsg((err as Error).message);
+    } finally {
+      setEndpointBusy(false);
+    }
+  };
+
+  const disconnectEndpoint = async () => {
+    setEndpointBusy(true);
+    setEndpointMsg(null);
+    try {
+      const res = await saveOpenAIEndpoint({ url: null });
+      setOpenai(null);
+      setOpenaiError(null);
+      setEndpointKey('');
+      applyModels(res.models);
+      setEndpointMsg('Disconnected');
+    } finally {
+      setEndpointBusy(false);
+    }
+  };
 
   const speechError = (message: string) => setEntries((list) => [...list, { kind: 'error', text: `Speech: ${message}` }]);
   const speakReply = (id: string, text: string) => void speak(id, text, speakRef.current.choice).catch((err: Error) => speechError(err.message));
@@ -189,12 +279,12 @@ function AssistPrompt() {
     if (log) log.scrollTop = log.scrollHeight;
   }, [entries, open]);
 
-  const chooseModel = (name: string) => {
-    setModel(name);
-    remember(MODEL_KEY, name);
+  const chooseModel = (key: string) => {
+    setModel(key);
+    remember(MODEL_KEY, key);
   };
 
-  const selected = models?.find((m) => m.name === model);
+  const selected = findModel(models, model);
   const think = selected?.thinking ? thinkFor(selected, thinkChoices[selected.name] ?? saved(`${THINK_KEY}:${selected.name}`)) : undefined;
   const chooseThink = (choice: ThinkChoice) => {
     if (!selected) return;
@@ -232,7 +322,7 @@ function AssistPrompt() {
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     const prompt = text.trim();
-    if (!prompt || !model || running) return;
+    if (!prompt || !selected || running) return;
     const controller = new AbortController();
     stopSpeaking();
     setRunning(controller);
@@ -240,7 +330,18 @@ function AssistPrompt() {
     setOpen(true);
     setEntries((list) => [...list, { kind: 'user', text: prompt }]);
     try {
-      await sendPrompt({ doc: docName, model, prompt, selection: useEditor.getState().selection, ...(think && { think }) }, onEvent, controller.signal);
+      await sendPrompt(
+        {
+          doc: docName,
+          model: selected.name,
+          ...(selected.provider && { provider: selected.provider }),
+          prompt,
+          selection: useEditor.getState().selection,
+          ...(think && { think }),
+        },
+        onEvent,
+        controller.signal,
+      );
     } catch (err) {
       if (!controller.signal.aborted) onEvent({ type: 'error', message: (err as Error).message });
     } finally {
@@ -265,13 +366,76 @@ function AssistPrompt() {
   };
 
   const cloud = !!selected?.cloud;
-  const local = models?.filter((m) => !m.cloud) ?? [];
-  const remote = models?.filter((m) => m.cloud) ?? [];
+  const localOllama = models?.filter((m) => !m.cloud && (m.provider ?? 'ollama') === 'ollama') ?? [];
+  const localOpenAI = models?.filter((m) => !m.cloud && m.provider === 'openai') ?? [];
+  const cloudOllama = models?.filter((m) => m.cloud && (m.provider ?? 'ollama') === 'ollama') ?? [];
+  const cloudOpenAI = models?.filter((m) => m.cloud && m.provider === 'openai') ?? [];
+  const openaiLabel = openai?.label ?? localOpenAI[0]?.providerLabel ?? cloudOpenAI[0]?.providerLabel ?? 'OpenAI API';
   const target =
     selection.length === 1 ? (scene.nodes.get(selection[0]!)?.name ?? 'the selection') : selection.length > 1 ? `${selection.length} layers` : 'the canvas';
 
   return (
     <div className="gf-assist" data-testid="assist">
+      {endpointOpen && (
+        <form className="gf-assist-endpoint" data-testid="assist-endpoint-panel" onSubmit={(e) => void connectEndpoint(e)}>
+          <div className="gf-assist-endpoint-head">
+            <span className="gf-assist-endpoint-title">OpenAI-compatible API</span>
+            <button
+              type="button"
+              className="gf-assist-chip"
+              onClick={() => {
+                setEndpointUrl('http://127.0.0.1:8888');
+                setEndpointMsg(null);
+              }}
+            >
+              Unsloth :8888
+            </button>
+            <button
+              type="button"
+              className="gf-assist-chip"
+              onClick={() => {
+                setEndpointUrl('http://127.0.0.1:1234');
+                setEndpointMsg(null);
+              }}
+            >
+              LM Studio :1234
+            </button>
+            <button type="button" className="gf-tool gf-assist-icon gf-assist-endpoint-close" aria-label="Close API settings" onClick={() => setEndpointOpen(false)}>
+              ×
+            </button>
+          </div>
+          <div className="gf-assist-endpoint-fields">
+            <input
+              className="gf-input"
+              aria-label="OpenAI API base URL"
+              placeholder="http://127.0.0.1:8888"
+              value={endpointUrl}
+              onChange={(e) => setEndpointUrl(e.target.value)}
+            />
+            <input
+              className="gf-input"
+              type="password"
+              aria-label="OpenAI API key"
+              placeholder={openai?.hasKey ? 'Key saved (leave blank to keep)' : 'API key (optional if Keyless API is on)'}
+              value={endpointKey}
+              onChange={(e) => setEndpointKey(e.target.value)}
+            />
+          </div>
+          <div className="gf-assist-endpoint-actions">
+            <button type="submit" className="gf-tool gf-assist-send is-active" disabled={endpointBusy || !endpointUrl.trim()}>
+              {endpointBusy ? 'Connecting…' : openai ? 'Update' : 'Connect'}
+            </button>
+            {openai && (
+              <button type="button" className="gf-tool" disabled={endpointBusy} onClick={() => void disconnectEndpoint()}>
+                Disconnect
+              </button>
+            )}
+            <span className={`gf-assist-endpoint-msg${openaiError || endpointMsg?.includes('Unauthorized') ? ' is-err' : ''}`}>
+              {endpointMsg ?? openaiError ?? (openai ? `Connected · ${openai.url}` : 'Works with Unsloth Studio, LM Studio, llama-server, vLLM')}
+            </span>
+          </div>
+        </form>
+      )}
       {open && entries.length > 0 && (
         <div className="gf-assist-log" ref={logRef} data-testid="assist-log">
           {entries.map((entry, i) =>
@@ -340,7 +504,7 @@ function AssistPrompt() {
           )}
           {modelsError || models?.length === 0 ? (
             <span className="gf-assist-status" data-testid="assist-status">
-              {modelsError ?? 'No models with tool calling. Pull one with ollama pull.'}{' '}
+              {modelsError ?? 'No models with tool calling. Pull one with ollama pull or connect an API.'}{' '}
               <button type="button" className="gf-assist-link" onClick={() => void loadModels()}>
                 Retry
               </button>
@@ -354,19 +518,37 @@ function AssistPrompt() {
               onChange={(e) => chooseModel(e.target.value)}
             >
               {!models && <option>Loading models…</option>}
-              {local.length > 0 && (
-                <optgroup label="Local · on this machine">
-                  {local.map((m) => (
-                    <option key={m.name} value={m.name} title={`${m.name}${gb(m.size)}`}>
+              {localOllama.length > 0 && (
+                <optgroup label={localOpenAI.length > 0 ? 'Local · Ollama' : 'Local · on this machine'}>
+                  {localOllama.map((m) => (
+                    <option key={modelKey(m)} value={modelKey(m)} title={`${m.name}${gb(m.size)}`}>
                       {m.name}
                     </option>
                   ))}
                 </optgroup>
               )}
-              {remote.length > 0 && (
+              {localOpenAI.length > 0 && (
+                <optgroup label={`Local · ${openaiLabel}`}>
+                  {localOpenAI.map((m) => (
+                    <option key={modelKey(m)} value={modelKey(m)} title={`${m.name} (${openaiLabel})`}>
+                      {m.name}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {cloudOllama.length > 0 && (
                 <optgroup label="Cloud · ollama.com">
-                  {remote.map((m) => (
-                    <option key={m.name} value={m.name} title={`${m.name} runs on ollama.com: your prompt and the document are sent there`}>
+                  {cloudOllama.map((m) => (
+                    <option key={modelKey(m)} value={modelKey(m)} title={`${m.name} runs on ollama.com: your prompt and the document are sent there`}>
+                      ☁ {m.name}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {cloudOpenAI.length > 0 && (
+                <optgroup label={`Cloud · ${openaiLabel}`}>
+                  {cloudOpenAI.map((m) => (
+                    <option key={modelKey(m)} value={modelKey(m)} title={`${m.name} runs on ${openaiLabel}: your prompt and the document are sent there`}>
                       ☁ {m.name}
                     </option>
                   ))}
@@ -374,6 +556,21 @@ function AssistPrompt() {
               )}
             </select>
           )}
+          <button
+            type="button"
+            className={`gf-tool gf-assist-api-btn${endpointOpen ? ' is-active' : ''}`}
+            data-testid="assist-endpoint-btn"
+            aria-label="Connect OpenAI-compatible API"
+            aria-expanded={endpointOpen}
+            title={openai ? `${openai.label} (${openai.url})` : 'Connect Unsloth Studio or any OpenAI-compatible server'}
+            onClick={() => {
+              setEndpointOpen((v) => !v);
+              setEndpointMsg(null);
+            }}
+          >
+            {openai && <span className={`gf-assist-api-dot${openaiError ? ' is-err' : ''}`} aria-hidden="true" />}
+            API
+          </button>
           {selected?.thinking && think && (
             <select
               className="gf-assist-model gf-assist-think"
@@ -453,7 +650,7 @@ function AssistPrompt() {
               Stop
             </button>
           ) : (
-            <button type="submit" className="gf-tool gf-assist-send is-active" disabled={!text.trim() || !model}>
+            <button type="submit" className="gf-tool gf-assist-send is-active" disabled={!text.trim() || !selected}>
               Send
             </button>
           )}

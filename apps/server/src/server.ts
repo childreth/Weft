@@ -7,7 +7,17 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { AgentRoster, type AgentIdentity } from './agents';
-import { Assistant, SESSION_ID, THINK_CHOICES, ollamaUrlFrom, type AssistEvent, type ChatRequest, type ThinkChoice } from './assist';
+import {
+  Assistant,
+  SESSION_ID,
+  THINK_CHOICES,
+  ollamaUrlFrom,
+  type AssistEvent,
+  type AssistProvider,
+  type ChatRequest,
+  type OpenAIEndpointConfig,
+  type ThinkChoice,
+} from './assist';
 import { MAX_SPOKEN_CHARS, Speech } from './speech';
 import { RemoteAccess } from './remote';
 import { McpLog, clientNameFromInit } from './mcp-log';
@@ -30,6 +40,8 @@ export interface GridServerOptions {
   dataDir?: string | null;
   /** Ollama server for the in-editor assistant; defaults to OLLAMA_HOST or 127.0.0.1:11434. */
   ollamaUrl?: string;
+  /** Optional OpenAI-compatible endpoint (Unsloth Studio, LM Studio, llama-server) for the in-editor assistant. */
+  openaiEndpoint?: OpenAIEndpointConfig | null;
   /** Where fonts are fetched from on a cache miss (Google by default; tests point it at a fake). */
   fontOrigins?: FontOrigins;
   /** Which resolved addresses import_image may fetch from; public ones only by default (tests allow a local fake). */
@@ -155,7 +167,15 @@ export async function startGridServer(options: GridServerOptions = {}): Promise<
   };
   const traces = options.traceDir ? new TraceLog(options.traceDir) : undefined;
   const mcpLog = options.mcpLogDir ? new McpLog(options.mcpLogDir, options.mcpLogConsole) : undefined;
-  const assistant = new Assistant(rooms, roster, options.ollamaUrl ?? ollamaUrlFrom(process.env.OLLAMA_HOST), services, traces);
+  const assistant = new Assistant(
+    rooms,
+    roster,
+    options.ollamaUrl ?? ollamaUrlFrom(process.env.OLLAMA_HOST),
+    services,
+    traces,
+    options.dataDir,
+    options.openaiEndpoint,
+  );
   const speech = new Speech(assistant.ollamaUrl);
   // Clients that skip sessions share one identity per owner.
   const sessionless = new Map<string, AgentIdentity>();
@@ -246,17 +266,48 @@ export async function startGridServer(options: GridServerOptions = {}): Promise<
 
   async function handleAssist(req: IncomingMessage, res: ServerResponse, route: string): Promise<void> {
     if (route === 'models' && req.method === 'GET') {
-      try {
-        const models = await assistant.models(AbortSignal.timeout(3000));
-        // Speaking replies is optional: no speech model (or an older Ollama) just leaves it off.
-        const voices = await speech.models(AbortSignal.timeout(3000)).catch(() => []);
-        return json(res, 200, { ollama: assistant.ollamaUrl, models, speech: voices });
-      } catch {
-        return json(res, 503, { ollama: assistant.ollamaUrl, error: `Ollama isn't reachable at ${assistant.ollamaUrl}` });
+      const { models, ollamaError, openaiError } = await assistant.listModels(AbortSignal.timeout(4000));
+      const openai = assistant.openaiInfo();
+      if (models.length === 0 && ollamaError && (!openai || openaiError)) {
+        return json(res, 503, {
+          ollama: assistant.ollamaUrl,
+          openai,
+          error: openaiError ?? ollamaError,
+          ollamaError,
+          ...(openaiError && { openaiError }),
+        });
       }
+      // Speaking replies is optional: no speech model (or an older Ollama) just leaves it off.
+      const voices = await speech.models(AbortSignal.timeout(3000)).catch(() => []);
+      return json(res, 200, {
+        ollama: assistant.ollamaUrl,
+        openai,
+        models,
+        speech: voices,
+        ...(ollamaError && { ollamaError }),
+        ...(openaiError && { openaiError }),
+      });
     }
     if (req.method !== 'POST') return json(res, 405, { error: 'Method not allowed' });
     if (route === 'speak') return handleSpeak(req, res);
+    if (route === 'endpoint') {
+      const body = (await readJson(req)) as { url?: unknown; apiKey?: unknown; label?: unknown };
+      try {
+        const url = typeof body.url === 'string' ? body.url : null;
+        const apiKey = body.apiKey === undefined ? undefined : typeof body.apiKey === 'string' ? body.apiKey : null;
+        const label = typeof body.label === 'string' ? body.label : undefined;
+        const openai = assistant.setOpenAIEndpoint({ url, apiKey, label });
+        const { models, ollamaError, openaiError } = await assistant.listModels(AbortSignal.timeout(4000));
+        return json(res, 200, {
+          openai,
+          models,
+          ...(ollamaError && { ollamaError }),
+          ...(openaiError && { openaiError }),
+        });
+      } catch (err) {
+        return json(res, 400, { error: (err as Error).message });
+      }
+    }
     const body = (await readJson(req)) as Partial<ChatRequest>;
     if (typeof body.session !== 'string' || !SESSION_ID.test(body.session)) return json(res, 400, { error: 'Invalid session' });
     if (route === 'undo') return json(res, 200, { undone: assistant.undoTurn(body.session) });
@@ -268,6 +319,7 @@ export async function startGridServer(options: GridServerOptions = {}): Promise<
     if (typeof body.prompt !== 'string' || !body.prompt.trim() || typeof body.model !== 'string') {
       return json(res, 400, { error: 'prompt and model are required' });
     }
+    const provider: AssistProvider | undefined = body.provider === 'ollama' || body.provider === 'openai' ? body.provider : undefined;
     // Stream progress as NDJSON; closing the request (Stop) aborts the model call.
     res.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-cache' });
     const controller = new AbortController();
@@ -279,6 +331,7 @@ export async function startGridServer(options: GridServerOptions = {}): Promise<
           doc: body.doc ?? 'default',
           session: body.session,
           model: body.model,
+          ...(provider && { provider }),
           prompt: body.prompt.slice(0, 4000),
           selection: Array.isArray(body.selection) ? body.selection.filter((id): id is string => typeof id === 'string') : [],
           think: THINK_CHOICES.includes(body.think as ThinkChoice) ? body.think : undefined,

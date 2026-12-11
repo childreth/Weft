@@ -4,14 +4,25 @@ import { SERVER_URL } from './connection';
 
 const HTTP_URL = SERVER_URL.replace(/^ws/, 'http');
 
+export type AssistProvider = 'ollama' | 'openai';
+
+export interface OpenAIEndpointInfo {
+  url: string;
+  label: string;
+  hasKey: boolean;
+  cloud: boolean;
+}
+
 export interface AssistModel {
   name: string;
+  provider?: AssistProvider;
+  providerLabel?: string;
   size: number;
   thinking: boolean;
   /** `think` takes low/medium/high rather than only on/off. */
   thinkLevels: boolean;
   vision: boolean;
-  /** Runs on ollama.com: the prompt and document leave the machine. */
+  /** Runs off this machine (ollama.com or a remote OpenAI URL): the prompt and document leave the machine. */
   cloud: boolean;
 }
 
@@ -47,19 +58,73 @@ export interface SpeechModel {
   voices: string[];
 }
 
-export async function listModels(): Promise<{ models: AssistModel[]; speech: SpeechModel[]; error?: string }> {
+export async function listModels(): Promise<{
+  models: AssistModel[];
+  speech: SpeechModel[];
+  openai: OpenAIEndpointInfo | null;
+  error?: string;
+  ollamaError?: string;
+  openaiError?: string;
+}> {
   try {
     const res = await fetch(`${HTTP_URL}/assist/models`);
-    const body = (await res.json()) as { models?: AssistModel[]; speech?: SpeechModel[]; error?: string };
-    return { models: body.models ?? [], speech: body.speech ?? [], error: body.error };
+    const body = (await res.json()) as {
+      models?: AssistModel[];
+      speech?: SpeechModel[];
+      openai?: OpenAIEndpointInfo | null;
+      error?: string;
+      ollamaError?: string;
+      openaiError?: string;
+    };
+    return {
+      models: body.models ?? [],
+      speech: body.speech ?? [],
+      openai: body.openai ?? null,
+      error: body.error,
+      ollamaError: body.ollamaError,
+      openaiError: body.openaiError,
+    };
   } catch {
-    return { models: [], speech: [], error: "The Weft server isn't reachable" };
+    return { models: [], speech: [], openai: null, error: "The Weft server isn't reachable" };
   }
+}
+
+/** Saves (or clears, with `url: null`) an OpenAI-compatible Assist endpoint (Unsloth Studio, LM Studio, llama-server). */
+export async function saveOpenAIEndpoint(input: {
+  url: string | null;
+  apiKey?: string | null;
+  label?: string;
+}): Promise<{
+  openai: OpenAIEndpointInfo | null;
+  models: AssistModel[];
+  error?: string;
+  openaiError?: string;
+  ollamaError?: string;
+}> {
+  const res = await fetch(`${HTTP_URL}/assist/endpoint`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const body = (await res.json()) as {
+    openai?: OpenAIEndpointInfo | null;
+    models?: AssistModel[];
+    error?: string;
+    openaiError?: string;
+    ollamaError?: string;
+  };
+  if (!res.ok) return { openai: null, models: [], error: body.error ?? `HTTP ${res.status}` };
+  return {
+    openai: body.openai ?? null,
+    models: body.models ?? [],
+    openaiError: body.openaiError,
+    ollamaError: body.ollamaError,
+  };
 }
 
 /** Sends a prompt and reports each streamed event until the turn ends or `signal` aborts it. */
 export async function sendPrompt(
-  body: { doc: string; model: string; prompt: string; selection: string[]; think?: ThinkChoice },
+  body: { doc: string; model: string; provider?: AssistProvider; prompt: string; selection: string[]; think?: ThinkChoice },
   onEvent: (e: AssistEvent) => void,
   signal: AbortSignal,
 ): Promise<void> {

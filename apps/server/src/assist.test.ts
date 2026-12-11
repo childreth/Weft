@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { assistLimits, isRepeating, ollamaUrlFrom, toolResultLimit, type AssistEvent } from './assist';
+import { assistLimits, defaultEndpointLabel, isRemoteEndpoint, isRepeating, normalizeOpenAIUrl, ollamaUrlFrom, toolResultLimit, type AssistEvent } from './assist';
 import { startGridServer, type GridServer } from './server';
 import type { TraceRecord, TraceTurn } from './traces';
 
@@ -726,5 +726,304 @@ describe('assist with the small profile', () => {
 describe('without traces', () => {
   it('writes nothing', () => {
     expect(server.traces).toBeUndefined();
+  });
+});
+
+describe('OpenAI-compatible Assist (Unsloth Studio / LM Studio)', () => {
+  it('normalizes endpoint URLs, infers labels, and distinguishes local vs remote hosts', () => {
+    expect(normalizeOpenAIUrl('127.0.0.1:8888')).toBe('http://127.0.0.1:8888/v1');
+    expect(normalizeOpenAIUrl('http://127.0.0.1:8888/')).toBe('http://127.0.0.1:8888/v1');
+    expect(normalizeOpenAIUrl('http://127.0.0.1:8888/v1/chat/completions')).toBe('http://127.0.0.1:8888/v1');
+    expect(normalizeOpenAIUrl('http://127.0.0.1:8888/v1/models')).toBe('http://127.0.0.1:8888/v1');
+    expect(normalizeOpenAIUrl('https://openrouter.ai/api/v1')).toBe('https://openrouter.ai/api/v1');
+
+    expect(defaultEndpointLabel('http://127.0.0.1:8888/v1')).toBe('Unsloth');
+    expect(defaultEndpointLabel('http://localhost:8890/v1')).toBe('Unsloth');
+    expect(defaultEndpointLabel('http://127.0.0.1:1234/v1')).toBe('LM Studio');
+    expect(defaultEndpointLabel('https://api.example.com/v1')).toBe('api.example.com');
+
+    expect(isRemoteEndpoint('http://127.0.0.1:8888/v1')).toBe(false);
+    expect(isRemoteEndpoint('http://localhost:1234/v1')).toBe(false);
+    expect(isRemoteEndpoint('http://192.168.1.50:8888/v1')).toBe(false);
+    expect(isRemoteEndpoint('https://openrouter.ai/api/v1')).toBe(true);
+  });
+
+  it('connects, persists, lists models without Ollama, streams SSE tool calls, retries unsupported kwargs, and recovers malformed tool JSON', async () => {
+    let requiredKey: string | null = 'sk-unsloth-secret';
+    let rejectChatTemplateKwargs = false;
+    const oaiRequests: Array<{
+      headers: Record<string, string | string[] | undefined>;
+      body: Record<string, unknown>;
+    }> = [];
+    let oaiReplies: Array<
+      | { status: number; body: Record<string, unknown> }
+      | { sse: Array<Record<string, unknown>> }
+      | { json: Record<string, unknown> }
+    > = [];
+
+    const oaiServer = createServer(async (req, res) => {
+      const auth = req.headers.authorization;
+      if (requiredKey && auth !== `Bearer ${requiredKey}`) {
+        res.statusCode = 401;
+        res.setHeader('content-type', 'application/json');
+        return res.end(JSON.stringify({ error: { message: 'Invalid API key' } }));
+      }
+      if (req.url === '/v1/models') {
+        res.setHeader('content-type', 'application/json');
+        return res.end(
+          JSON.stringify({
+            object: 'list',
+            data: [
+              { id: 'unsloth/Qwen3.5-35B-A3B-GGUF', context_length: 65536 },
+              { id: 'qwen3-vl-8b', max_model_len: 32768 },
+            ],
+          }),
+        );
+      }
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      const body = JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>;
+      oaiRequests.push({ headers: req.headers, body });
+
+      if (rejectChatTemplateKwargs && 'chat_template_kwargs' in body) {
+        res.statusCode = 400;
+        res.setHeader('content-type', 'application/json');
+        return res.end(JSON.stringify({ error: { message: 'Unknown field: chat_template_kwargs' } }));
+      }
+
+      const next = oaiReplies.shift() ?? { json: { choices: [{ message: { role: 'assistant', content: 'Done.' } }] } };
+      if ('status' in next) {
+        res.statusCode = next.status;
+        res.setHeader('content-type', 'application/json');
+        return res.end(JSON.stringify(next.body));
+      }
+      if ('json' in next) {
+        res.setHeader('content-type', 'application/json');
+        return res.end(JSON.stringify(next.json));
+      }
+      res.setHeader('content-type', 'text/event-stream');
+      for (const frame of next.sse) res.write(`data: ${JSON.stringify(frame)}\n\n`);
+      res.end('data: [DONE]\n\n');
+    });
+    await new Promise<void>((r) => oaiServer.listen(0, '127.0.0.1', r));
+    const oaiPort = (oaiServer.address() as AddressInfo).port;
+    const oaiUrl = `http://127.0.0.1:${oaiPort}`;
+
+    // Point Ollama at an unreachable local port to verify OpenAI works completely standalone.
+    const deadServer = createServer();
+    await new Promise<void>((r) => deadServer.listen(0, '127.0.0.1', r));
+    const deadPort = (deadServer.address() as AddressInfo).port;
+    await new Promise<void>((r) => deadServer.close(() => r()));
+
+    const dataDir = mkdtempSync(join(tmpdir(), 'weft-oai-'));
+    let oaiGrid = await startGridServer({
+      port: 0,
+      dataDir,
+      ollamaUrl: `http://127.0.0.1:${deadPort}`,
+    });
+
+    try {
+      // 1. Missing key returns helpful 401 guidance mentioning Unsloth Keyless API.
+      const badRes = await fetch(`${oaiGrid.httpUrl}/assist/endpoint`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ url: `${oaiUrl}/v1/chat/completions`, label: 'Unsloth' }),
+      });
+      expect(badRes.status).toBe(200);
+      const badBody = (await badRes.json()) as { openaiError?: string; models: unknown[] };
+      expect(badBody.openaiError).toContain('Keyless API');
+      expect(badBody.models).toEqual([]);
+
+      // 2. Valid key connects, persists to assist.json, never leaks the raw key, and lists models even with Ollama down.
+      const okRes = await fetch(`${oaiGrid.httpUrl}/assist/endpoint`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ url: oaiUrl, apiKey: 'sk-unsloth-secret', label: 'Unsloth' }),
+      });
+      const okBody = (await okRes.json()) as {
+        openai: { url: string; label: string; hasKey: boolean; cloud: boolean } | null;
+        models: Array<{ name: string; provider: string; providerLabel: string; thinking: boolean; vision: boolean; context?: number }>;
+        openaiError?: string;
+        ollamaError?: string;
+      };
+      expect(okBody.openaiError).toBeUndefined();
+      expect(okBody.ollamaError).toBeDefined();
+      expect(okBody.openai).toEqual({ url: `${oaiUrl}/v1`, label: 'Unsloth', hasKey: true, cloud: false });
+      expect(JSON.stringify(okBody)).not.toContain('sk-unsloth-secret');
+      expect(okBody.models.map((m) => m.name)).toEqual(['qwen3-vl-8b', 'unsloth/Qwen3.5-35B-A3B-GGUF']);
+      expect(okBody.models.find((m) => m.name === 'unsloth/Qwen3.5-35B-A3B-GGUF')).toMatchObject({
+        name: 'unsloth/Qwen3.5-35B-A3B-GGUF',
+        provider: 'openai',
+        providerLabel: 'Unsloth',
+        thinking: true,
+        vision: true,
+      });
+
+      // Restarting the server reloads the saved endpoint from <dataDir>/assist.json.
+      await oaiGrid.close();
+      oaiGrid = await startGridServer({
+        port: 0,
+        dataDir,
+        ollamaUrl: `http://127.0.0.1:${deadPort}`,
+      });
+      const listRes = await fetch(`${oaiGrid.httpUrl}/assist/models`);
+      expect(listRes.status).toBe(200);
+      const listBody = (await listRes.json()) as {
+        openai: { url: string; label: string; hasKey: boolean };
+        models: Array<{ name: string; provider: string }>;
+      };
+      expect(listBody.openai).toMatchObject({ url: `${oaiUrl}/v1`, label: 'Unsloth', hasKey: true });
+      expect(listBody.models.map((m) => m.name)).toEqual(['qwen3-vl-8b', 'unsloth/Qwen3.5-35B-A3B-GGUF']);
+
+      // 3. SSE streaming: reasoning_content + chunked tool_calls + FIFO tool_call_id matching + document edit + undo.
+      const doc = oaiGrid.rooms.get('oai-doc').doc;
+      const artboard = doc.createNode({ type: 'frame', name: 'Card', frame: { x: 0, y: 0, width: 320, height: 200 } });
+      const title = doc.createNode({ type: 'text', parentId: artboard, name: 'Title', text: 'Old title' });
+
+      oaiReplies = [
+        {
+          sse: [
+            { choices: [{ delta: { reasoning_content: 'Updating the title text.' } }] },
+            {
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      { index: 0, id: 'call_unsloth_1', type: 'function', function: { name: 'update_nodes', arguments: '{"updates":[' } },
+                    ],
+                  },
+                },
+              ],
+            },
+            {
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      { index: 0, function: { arguments: `{"id":"${title}","text":"Updated via Unsloth"}]}` } },
+                    ],
+                  },
+                },
+              ],
+            },
+            { choices: [{ delta: {}, finish_reason: 'tool_calls' }] },
+          ],
+        },
+        {
+          sse: [
+            { choices: [{ delta: { content: 'Updated the title.' } }] },
+            { choices: [{ delta: {}, finish_reason: 'stop' }] },
+          ],
+        },
+      ];
+
+      const chatRes = await fetch(`${oaiGrid.httpUrl}/assist/chat`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          doc: 'oai-doc',
+          session: 'oai-session-1',
+          model: 'unsloth/Qwen3.5-35B-A3B-GGUF',
+          provider: 'openai',
+          prompt: 'Change the title to Updated via Unsloth',
+          selection: [title],
+        }),
+      });
+      const events = (await chatRes.text()).trim().split('\n').map((l) => JSON.parse(l) as AssistEvent);
+      expect(events.some((e) => e.type === 'thinking' && e.text === 'Updating the title text.')).toBe(true);
+      expect(events.some((e) => e.type === 'tool_result' && e.name === 'update_nodes' && e.ok)).toBe(true);
+      expect(events.some((e) => e.type === 'message' && e.text === 'Updated the title.')).toBe(true);
+      expect(events.at(-1)).toMatchObject({ type: 'done', edits: 1 });
+      expect(doc.getNode(title)?.text).toBe('Updated via Unsloth');
+
+      // Follow-up request must carry matching tool_call_id on both assistant and tool messages.
+      const followUp = oaiRequests.at(-1)!.body.messages as Array<Record<string, unknown>>;
+      const assistantCallMsg = followUp.find((m) => m.role === 'assistant' && Array.isArray(m.tool_calls));
+      const toolResultMsg = followUp.find((m) => m.role === 'tool');
+      expect((assistantCallMsg?.tool_calls as Array<{ id: string }>)[0]?.id).toBe('call_unsloth_1');
+      expect(toolResultMsg?.tool_call_id).toBe('call_unsloth_1');
+
+      // Undo reverts the edit cleanly.
+      const undoRes = await fetch(`${oaiGrid.httpUrl}/assist/undo`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ doc: 'oai-doc', session: 'oai-session-1' }),
+      });
+      expect(await undoRes.json()).toEqual({ undone: 1 });
+      expect(doc.getNode(title)?.text).toBe('Old title');
+
+      // 4. Server rejecting chat_template_kwargs triggers transparent retry without it.
+      rejectChatTemplateKwargs = true;
+      oaiReplies = [{ json: { choices: [{ message: { role: 'assistant', content: 'Retried cleanly.' } }] } }];
+      const retryRes = await fetch(`${oaiGrid.httpUrl}/assist/chat`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          doc: 'oai-doc',
+          session: 'oai-session-2',
+          model: 'unsloth/Qwen3.5-35B-A3B-GGUF',
+          provider: 'openai',
+          prompt: 'Just say hi',
+          think: 'off',
+        }),
+      });
+      const retryEvents = (await retryRes.text()).trim().split('\n').map((l) => JSON.parse(l) as AssistEvent);
+      expect(retryEvents.some((e) => e.type === 'message' && e.text === 'Retried cleanly.')).toBe(true);
+      expect('chat_template_kwargs' in oaiRequests.at(-2)!.body).toBe(true);
+      expect('chat_template_kwargs' in oaiRequests.at(-1)!.body).toBe(false);
+
+      // 5. Truncated / malformed tool JSON triggers the refused-call retry and succeeds on retry.
+      rejectChatTemplateKwargs = false;
+      requiredKey = null; // Keyless mode works too.
+      oaiReplies = [
+        {
+          sse: [
+            {
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [{ index: 0, id: 'call_bad', type: 'function', function: { name: 'update_nodes', arguments: '{"updates": [' } }],
+                  },
+                },
+              ],
+            },
+            { choices: [{ delta: {}, finish_reason: 'tool_calls' }] },
+          ],
+        },
+        {
+          sse: [
+            { choices: [{ delta: { content: 'Recovered after malformed args.' } }] },
+            { choices: [{ delta: {}, finish_reason: 'stop' }] },
+          ],
+        },
+      ];
+      const badJsonRes = await fetch(`${oaiGrid.httpUrl}/assist/chat`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          doc: 'oai-doc',
+          session: 'oai-session-3',
+          model: 'unsloth/Qwen3.5-35B-A3B-GGUF',
+          provider: 'openai',
+          prompt: 'Edit something',
+        }),
+      });
+      const badJsonEvents = (await badJsonRes.text()).trim().split('\n').map((l) => JSON.parse(l) as AssistEvent);
+      expect(badJsonEvents.some((e) => e.type === 'message' && e.text === 'Recovered after malformed args.')).toBe(true);
+
+      // 6. Disconnecting clears the saved endpoint.
+      const discRes = await fetch(`${oaiGrid.httpUrl}/assist/endpoint`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ url: null }),
+      });
+      const discBody = (await discRes.json()) as { openai: unknown; models: unknown[] };
+      expect(discBody.openai).toBeNull();
+      expect(discBody.models).toEqual([]);
+    } finally {
+      await oaiGrid.close();
+      oaiServer.close();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
   });
 });

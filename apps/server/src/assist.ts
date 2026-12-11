@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { request as httpsRequest } from 'node:https';
+import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -147,12 +149,22 @@ export function isRepeating(text: string): boolean {
  * that gives up after 5 minutes without a byte, and a model writing a long tool
  * call sends nothing until it's done. This waits as long as `signal` allows.
  */
-function postJSON(url: string, body: unknown, signal: AbortSignal): Promise<IncomingMessage> {
+function postJSON(
+  url: string,
+  body: unknown,
+  signal: AbortSignal,
+  headers: Record<string, string> = {},
+  providerLabel = 'Ollama',
+): Promise<IncomingMessage> {
   return new Promise((resolve, reject) => {
     const request = url.startsWith('https:') ? httpsRequest : httpRequest;
-    const req = request(url, { method: 'POST', headers: { 'content-type': 'application/json' }, signal }, resolve);
+    const req = request(
+      url,
+      { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, signal },
+      resolve,
+    );
     req.on('error', (err: NodeJS.ErrnoException) =>
-      reject(signal.aborted || !err.code ? err : new Error(`Can't reach Ollama at ${new URL(url).origin} (${err.code}). Is it running?`)),
+      reject(signal.aborted || !err.code ? err : new Error(`Can't reach ${providerLabel} at ${new URL(url).origin} (${err.code}). Is it running?`)),
     );
     req.end(JSON.stringify(body));
   });
@@ -203,6 +215,76 @@ export function ollamaUrlFrom(host: string | undefined): string {
   return url.origin;
 }
 
+/** Normalizes any OpenAI-compatible base URL (Unsloth Studio, LM Studio, llama-server, vLLM) to its `/v1` root. */
+export function normalizeOpenAIUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) throw new Error('API URL cannot be empty');
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+  let parsed: URL;
+  try {
+    parsed = new URL(withScheme);
+  } catch {
+    throw new Error(`Invalid API URL "${trimmed}" (e.g. http://127.0.0.1:8888)`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('API URL must start with http:// or https://');
+  }
+  const path = parsed.pathname
+    .replace(/\/+$/, '')
+    .replace(/\/chat\/completions$/i, '')
+    .replace(/\/models$/i, '');
+  const base = `${parsed.origin}${path}`;
+  return /\/v1$/i.test(base) ? base : `${base}/v1`;
+}
+
+export function isRemoteEndpoint(v1Url: string): boolean {
+  try {
+    const host = new URL(v1Url).hostname.toLowerCase();
+    if (host === 'localhost' || host === '::1' || host === '[::1]' || host.startsWith('127.') || host.endsWith('.local')) return false;
+    if (host.startsWith('10.') || host.startsWith('192.168.')) return false;
+    const m = /^172\.(\d+)\./.exec(host);
+    if (m && Number(m[1]) >= 16 && Number(m[1]) <= 31) return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+export function defaultEndpointLabel(v1Url: string): string {
+  try {
+    const u = new URL(v1Url);
+    const host = u.hostname.toLowerCase();
+    const port = Number(u.port);
+    if (host.includes('unsloth') || (!isRemoteEndpoint(v1Url) && port >= 8888 && port <= 8908)) return 'Unsloth';
+    if (!isRemoteEndpoint(v1Url) && port === 1234) return 'LM Studio';
+    return u.host;
+  } catch {
+    return 'OpenAI API';
+  }
+}
+
+export type AssistProvider = 'ollama' | 'openai';
+
+export interface OpenAIEndpointConfig {
+  /** Normalized `/v1` base URL (e.g. `http://127.0.0.1:8888/v1`). */
+  url: string;
+  /** Optional Bearer API key (omit when Unsloth Keyless API is enabled). */
+  apiKey?: string;
+  /** Display label in the Assist bar (e.g. `Unsloth`). */
+  label?: string;
+}
+
+/** Public view sent to the browser: never exposes the raw `apiKey`. */
+export interface OpenAIEndpointInfo {
+  url: string;
+  label: string;
+  hasKey: boolean;
+  cloud: boolean;
+}
+
+const OPENAI_THINKING_NAME = /(?:qwen-?3|deepseek-r1|qwq|gemma-?4|gpt-oss|granite-?4|thinking|reason|^o[134](?:\b|-))/i;
+const OPENAI_VISION_NAME = /(?:[-_]vl\b|vision|qwen-?3\.5|gemma-?4|llava|pixtral|internvl|minicpm-v)/i;
+
 interface OllamaTool {
   type: 'function';
   function: { name: string; description: string; parameters: Record<string, unknown> };
@@ -211,7 +293,7 @@ interface OllamaTool {
 interface ChatMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
   content: string;
-  tool_calls?: Array<{ function: { name: string; arguments: unknown } }>;
+  tool_calls?: Array<{ id?: string; function: { name: string; arguments: unknown } }>;
   tool_name?: string;
   /** Base64 PNGs, for models that can see them. */
   images?: string[];
@@ -228,12 +310,16 @@ const THINK_LEVEL_MODELS = /^(gpt-oss|granite4\.2)\b/;
 
 export interface AssistModel {
   name: string;
+  /** Which backend serves this model (`ollama` by default). */
+  provider?: AssistProvider;
+  /** Friendly group label for OpenAI-compatible servers (e.g. `Unsloth`). */
+  providerLabel?: string;
   size: number;
   thinking: boolean;
   /** `think` takes low/medium/high rather than only on/off. */
   thinkLevels: boolean;
   vision: boolean;
-  /** Runs on ollama.com through the local daemon: needs a network and sends the prompt off the machine. */
+  /** Runs off this machine (ollama.com or a remote OpenAI URL): needs a network and sends the prompt out. */
   cloud: boolean;
 }
 
@@ -271,6 +357,8 @@ export interface ChatRequest {
   doc: string;
   session: string;
   model: string;
+  /** Which backend to route to when multiple backends are connected (`ollama` or `openai`). */
+  provider?: AssistProvider;
   prompt: string;
   selection?: string[];
   /** Left out: local models don't think (slow for small edits), cloud models use Ollama's default. */
@@ -352,9 +440,17 @@ function recent(history: ChatMessage[]): ChatMessage[] {
 /** Matches an Ollama model name with or without its implicit `:latest` tag. */
 const sameModel = (a: string | undefined, b: string) => a === b || a === `${b}:latest`;
 
+export interface AssistModelsResult {
+  models: AssistModel[];
+  ollamaError?: string;
+  openaiError?: string;
+}
+
 export class Assistant {
   private readonly sessions = new Map<string, Session>();
   private readonly sweep: NodeJS.Timeout;
+  private openai: OpenAIEndpointConfig | null = null;
+  private readonly openaiContextLengths = new Map<string, number>();
 
   constructor(
     private readonly rooms: RoomRegistry,
@@ -363,18 +459,108 @@ export class Assistant {
     private readonly services: ToolServices,
     /** Where turns are written down as training data; undefined (the default) writes nothing. */
     private readonly traces?: TraceLog,
+    /** Optional persistence directory for Assist endpoint config (`assist.json`), plus initial OpenAI endpoint. */
+    private readonly configDir?: string | null,
+    initialOpenAI?: OpenAIEndpointConfig | null,
   ) {
+    this.openai = this.loadOpenAIEndpoint(initialOpenAI);
     this.sweep = setInterval(() => {
       for (const [id, s] of this.sessions) if (!s.busy && Date.now() - s.lastSeen > SESSION_IDLE_MS) this.end(id);
     }, 60_000).unref();
   }
 
+  private configPath(): string | null {
+    return this.configDir ? join(this.configDir, 'assist.json') : null;
+  }
+
+  private loadOpenAIEndpoint(initial?: OpenAIEndpointConfig | null): OpenAIEndpointConfig | null {
+    if (initial) {
+      return {
+        url: normalizeOpenAIUrl(initial.url),
+        ...(initial.apiKey ? { apiKey: initial.apiKey } : {}),
+        ...(initial.label ? { label: initial.label } : {}),
+      };
+    }
+    const path = this.configPath();
+    if (path && existsSync(path)) {
+      try {
+        const saved = JSON.parse(readFileSync(path, 'utf8')) as { openai?: OpenAIEndpointConfig | null };
+        if (saved.openai && typeof saved.openai.url === 'string' && saved.openai.url.trim()) {
+          return {
+            url: normalizeOpenAIUrl(saved.openai.url),
+            ...(typeof saved.openai.apiKey === 'string' && saved.openai.apiKey ? { apiKey: saved.openai.apiKey } : {}),
+            ...(typeof saved.openai.label === 'string' && saved.openai.label ? { label: saved.openai.label } : {}),
+          };
+        }
+        if (saved.openai === null) return null;
+      } catch {
+        // Ignore malformed config file.
+      }
+    }
+    const envUrl = process.env.WEFT_OPENAI_URL ?? process.env.UNSLOTH_URL ?? process.env.OPENAI_BASE_URL;
+    if (envUrl?.trim()) {
+      try {
+        const apiKey = (process.env.WEFT_OPENAI_API_KEY ?? process.env.UNSLOTH_API_KEY ?? process.env.OPENAI_API_KEY)?.trim();
+        return { url: normalizeOpenAIUrl(envUrl), ...(apiKey ? { apiKey } : {}) };
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  private saveOpenAIEndpoint(): void {
+    const path = this.configPath();
+    if (!path) return;
+    mkdirSync(this.configDir!, { recursive: true });
+    const tmp = `${path}.tmp`;
+    writeFileSync(tmp, JSON.stringify({ openai: this.openai }, null, 2), { mode: 0o600 });
+    renameSync(tmp, path);
+  }
+
+  openaiInfo(): OpenAIEndpointInfo | null {
+    if (!this.openai) return null;
+    return {
+      url: this.openai.url,
+      label: this.openai.label || defaultEndpointLabel(this.openai.url),
+      hasKey: Boolean(this.openai.apiKey),
+      cloud: isRemoteEndpoint(this.openai.url),
+    };
+  }
+
+  /** Connects or disconnects an OpenAI-compatible endpoint (Unsloth Studio, LM Studio, llama-server, vLLM). */
+  setOpenAIEndpoint(input: { url: string | null; apiKey?: string | null; label?: string }): OpenAIEndpointInfo | null {
+    if (!input.url || !input.url.trim()) {
+      this.openai = null;
+      this.openaiContextLengths.clear();
+      this.saveOpenAIEndpoint();
+      return null;
+    }
+    const url = normalizeOpenAIUrl(input.url);
+    // Keep existing key when updating only URL/label with apiKey omitted; clear when empty string or null.
+    const apiKey =
+      input.apiKey === undefined
+        ? this.openai?.url === url
+          ? this.openai.apiKey
+          : undefined
+        : input.apiKey?.trim() || undefined;
+    const label = input.label?.trim() || undefined;
+    this.openai = { url, ...(apiKey ? { apiKey } : {}), ...(label ? { label } : {}) };
+    this.openaiContextLengths.clear();
+    this.saveOpenAIEndpoint();
+    return this.openaiInfo();
+  }
+
+  private openaiHeaders(ep: OpenAIEndpointConfig): Record<string, string> {
+    return ep.apiKey ? { authorization: `Bearer ${ep.apiKey}` } : {};
+  }
+
   /**
-   * The context, in tokens, Ollama has this model loaded with: what it chose
-   * for this machine, often far less than the model's maximum. Undefined when
-   * the model isn't loaded or Ollama doesn't say.
+   * The context, in tokens, the backend has this model loaded with.
+   * Undefined when not loaded or the backend doesn't report it.
    */
-  private async loadedContext(model: string, signal: AbortSignal): Promise<number | undefined> {
+  private async loadedContext(model: string, provider: AssistProvider, signal: AbortSignal): Promise<number | undefined> {
+    if (provider === 'openai') return this.openaiContextLengths.get(model);
     try {
       const res = await fetch(`${this.ollamaUrl}/api/ps`, { signal });
       if (!res.ok) return undefined;
@@ -385,8 +571,7 @@ export class Assistant {
     }
   }
 
-  /** Models that can call tools: local ones first (offline-first), largest first, then cloud ones. */
-  async models(signal?: AbortSignal): Promise<AssistModel[]> {
+  private async ollamaModels(signal?: AbortSignal): Promise<AssistModel[]> {
     const res = await fetch(`${this.ollamaUrl}/api/tags`, { signal });
     if (!res.ok) throw new Error(`Ollama responded ${res.status}`);
     const { models } = (await res.json()) as {
@@ -396,6 +581,7 @@ export class Assistant {
       .filter((m) => !m.capabilities || m.capabilities.includes('tools'))
       .map((m) => ({
         name: m.name,
+        provider: 'ollama' as const,
         size: m.size ?? 0,
         thinking: !!m.capabilities?.includes('thinking'),
         thinkLevels: !!m.capabilities?.includes('thinking') && THINK_LEVEL_MODELS.test(m.name),
@@ -403,6 +589,88 @@ export class Assistant {
         cloud: !!m.remote_host || /[:-]cloud$/.test(m.name),
       }))
       .sort((a, b) => Number(a.cloud) - Number(b.cloud) || (a.cloud ? a.name.localeCompare(b.name) : b.size - a.size));
+  }
+
+  private async openaiModels(signal?: AbortSignal): Promise<AssistModel[]> {
+    const ep = this.openai;
+    if (!ep) return [];
+    const res = await fetch(`${ep.url}/models`, { headers: this.openaiHeaders(ep), signal });
+    const label = ep.label || defaultEndpointLabel(ep.url);
+    if (res.status === 401 || res.status === 403) {
+      throw new Error(`Unauthorized at ${label} (${ep.url}) — add an API key, or turn on Keyless API → Chat and inference in Unsloth.`);
+    }
+    if (!res.ok) throw new Error(`${label} responded ${res.status}`);
+    const payload = (await res.json()) as {
+      data?: Array<{
+        id?: string;
+        name?: string;
+        capabilities?: string[];
+        modalities?: string[];
+        context_length?: number;
+        max_model_len?: number;
+      }>;
+      models?: Array<{ id?: string; name?: string; capabilities?: string[]; context_length?: number }>;
+    };
+    const raw = payload.data ?? payload.models ?? [];
+    const cloud = isRemoteEndpoint(ep.url);
+    const out: AssistModel[] = [];
+    for (const item of raw) {
+      const id = item.id ?? item.name;
+      if (!id) continue;
+      if (Array.isArray(item.capabilities) && item.capabilities.length > 0 && !item.capabilities.includes('tools') && item.capabilities.includes('embedding')) {
+        continue;
+      }
+      const ctx = item.context_length ?? (item as { max_model_len?: number }).max_model_len;
+      if (typeof ctx === 'number' && Number.isFinite(ctx) && ctx > 0) this.openaiContextLengths.set(id, ctx);
+      const thinking = Array.isArray(item.capabilities)
+        ? item.capabilities.includes('thinking') || item.capabilities.includes('reasoning')
+        : OPENAI_THINKING_NAME.test(id);
+      const vision = Array.isArray(item.capabilities)
+        ? item.capabilities.includes('vision')
+        : Array.isArray((item as { modalities?: string[] }).modalities)
+          ? (item as { modalities: string[] }).modalities.includes('image')
+          : OPENAI_VISION_NAME.test(id);
+      out.push({
+        name: id,
+        provider: 'openai',
+        providerLabel: label,
+        size: 0,
+        thinking,
+        thinkLevels: thinking && THINK_LEVEL_MODELS.test(id),
+        vision,
+        cloud,
+      });
+    }
+    return out.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  /** Queries Ollama and (when configured) the OpenAI-compatible server in parallel so either works on its own. */
+  async listModels(signal?: AbortSignal): Promise<AssistModelsResult> {
+    const [ollamaRes, openaiRes] = await Promise.allSettled([
+      this.ollamaModels(signal),
+      this.openai ? this.openaiModels(signal) : Promise.resolve<AssistModel[]>([]),
+    ]);
+    const ollamaModels = ollamaRes.status === 'fulfilled' ? ollamaRes.value : [];
+    const openaiModels = openaiRes.status === 'fulfilled' ? openaiRes.value : [];
+    const ollamaError = ollamaRes.status === 'rejected' ? `Ollama isn't reachable at ${this.ollamaUrl}` : undefined;
+    const openaiError =
+      openaiRes.status === 'rejected'
+        ? (openaiRes.reason as Error)?.message || `Couldn't reach ${this.openai?.url}`
+        : undefined;
+    return {
+      models: [...ollamaModels, ...openaiModels],
+      ...(ollamaError ? { ollamaError } : {}),
+      ...(openaiError ? { openaiError } : {}),
+    };
+  }
+
+  /** Models that can call tools across connected backends. */
+  async models(signal?: AbortSignal): Promise<AssistModel[]> {
+    const { models, ollamaError, openaiError } = await this.listModels(signal);
+    if (models.length === 0 && ollamaError && (!this.openai || openaiError)) {
+      throw new Error(openaiError ?? ollamaError);
+    }
+    return models;
   }
 
   private async open(id: string): Promise<Session> {
@@ -501,7 +769,11 @@ ${selection}`;
       send(e);
     };
     try {
-      const info = (await this.models(signal).catch(() => [])).find((m) => sameModel(m.name, req.model));
+      const available = await this.models(signal).catch(() => []);
+      const info =
+        available.find((m) => sameModel(m.name, req.model) && (!req.provider || (m.provider ?? 'ollama') === req.provider)) ??
+        available.find((m) => sameModel(m.name, req.model));
+      const provider: AssistProvider = req.provider ?? info?.provider ?? 'ollama';
       const tools = profile === 'small' ? smallTools(session.tools, { canUndo: depth > 0 && session.history.length > 1 }) : toolsFor(session.tools, info);
       outcome.tools = tools;
       outcome.cloud = !!info?.cloud;
@@ -514,7 +786,10 @@ ${selection}`;
         const started = Date.now();
         const showThinking = (text: string) => void (text && emit({ type: 'thinking', text, ms: Date.now() - started }));
         try {
-          const result = await this.complete(session, req.model, info, prompt, signal, offered, req.think, extra);
+          const result =
+            provider === 'openai'
+              ? await this.completeOpenAI(session, req.model, info, prompt, signal, offered, req.think, extra)
+              : await this.complete(session, req.model, info, prompt, signal, offered, req.think, extra);
           return { ...result, empty: !result.reply.content.trim() && !result.reply.tool_calls, showThinking, ms: Date.now() - started };
         } catch (err) {
           // Cut off mid-thought: what it had reasoned is the only clue to why.
@@ -595,7 +870,7 @@ ${selection}`;
           }
           seen.add(key);
           emit({ type: 'tool_result', name, ok: !text.isError, text: text.text.slice(0, 400) });
-          resultLimit ??= info?.cloud ? MAX_CLOUD_TOOL_RESULT_CHARS : toolResultLimit(await this.loadedContext(req.model, signal));
+          resultLimit ??= info?.cloud ? MAX_CLOUD_TOOL_RESULT_CHARS : toolResultLimit(await this.loadedContext(req.model, provider, signal));
           session.history.push({
             role: 'tool',
             tool_name: name,
@@ -769,6 +1044,230 @@ ${selection}`;
           silentMs = Date.now() - lastOutput;
           tokens = chunk.eval_count;
         }
+      }
+      return {
+        reply: { role: 'assistant', content, ...(calls.length > 0 && { tool_calls: calls }) },
+        thinking: thinking.trim(),
+        silentMs,
+        ...(tokens !== undefined && { tokens }),
+      };
+    } catch (err) {
+      if (limit.signal.aborted && !signal.aborted) throw new StepLimitError(model, thinking.trim());
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Converts internal chat history into OpenAI `/v1/chat/completions` messages with matched `tool_call_id`s and vision `image_url` parts. */
+  private toOpenAIMessages(system: string, history: ChatMessage[], extra: ChatMessage[]): Array<Record<string, unknown>> {
+    const out: Array<Record<string, unknown>> = [{ role: 'system', content: system }];
+    let seq = 0;
+    const pendingCallIds: string[] = [];
+    for (const m of [...history, ...extra]) {
+      if (m.role === 'assistant' && m.tool_calls?.length) {
+        const mappedCalls = m.tool_calls.map((c) => {
+          const id = c.id || `call_${++seq}`;
+          pendingCallIds.push(id);
+          const args = typeof c.function.arguments === 'string' ? c.function.arguments : JSON.stringify(c.function.arguments ?? {});
+          return { id, type: 'function', function: { name: c.function.name, arguments: args } };
+        });
+        out.push({ role: 'assistant', content: m.content || null, tool_calls: mappedCalls });
+      } else if (m.role === 'tool') {
+        const callId = pendingCallIds.shift() ?? `call_${++seq}`;
+        out.push({ role: 'tool', tool_call_id: callId, content: m.content });
+        if (m.images?.length) {
+          out.push({
+            role: 'user',
+            content: [
+              { type: 'text', text: 'Screenshot from tool result:' },
+              ...m.images.map((b64) => ({ type: 'image_url', image_url: { url: `data:image/png;base64,${b64}` } })),
+            ],
+          });
+        }
+      } else if (m.role === 'user' && m.images?.length) {
+        out.push({
+          role: 'user',
+          content: [
+            { type: 'text', text: m.content },
+            ...m.images.map((b64) => ({ type: 'image_url', image_url: { url: `data:image/png;base64,${b64}` } })),
+          ],
+        });
+      } else {
+        out.push({ role: m.role, content: m.content });
+      }
+    }
+    return out;
+  }
+
+  /** One model call against an OpenAI-compatible `/v1/chat/completions` endpoint (Unsloth Studio, LM Studio, llama-server, vLLM). */
+  private async completeOpenAI(
+    session: Session,
+    model: string,
+    info: AssistModel | undefined,
+    system: string,
+    signal: AbortSignal,
+    tools?: OllamaTool[],
+    choice?: ThinkChoice,
+    extra: ChatMessage[] = [],
+  ): Promise<{ reply: ChatMessage; thinking: string; silentMs: number; refused?: string; tokens?: number }> {
+    const ep = this.openai;
+    if (!ep) throw new Error('No OpenAI-compatible API endpoint is configured.');
+    const label = ep.label || defaultEndpointLabel(ep.url);
+    const limit = new AbortController();
+    const timer = setTimeout(() => limit.abort(), assistLimits.stepMs);
+    const either = AbortSignal.any([signal, limit.signal]);
+    const messages = this.toOpenAIMessages(system, recent(session.history), extra);
+
+    const send = (thinkExtra: Record<string, unknown>) =>
+      postJSON(
+        `${ep.url}/chat/completions`,
+        {
+          model,
+          messages,
+          ...(tools && { tools }),
+          stream: true,
+          temperature: 0.2,
+          ...thinkExtra,
+        },
+        either,
+        this.openaiHeaders(ep),
+        label,
+      );
+
+    const ok = (res: IncomingMessage) => res.statusCode !== undefined && res.statusCode >= 200 && res.statusCode < 300;
+    let thinking = '';
+    try {
+      const think = thinkParam(info, choice);
+      const thinkExtra: Record<string, unknown> =
+        think === false
+          ? { chat_template_kwargs: { enable_thinking: false } }
+          : typeof think === 'string'
+            ? { reasoning_effort: think }
+            : {};
+      let res = await send(thinkExtra);
+      // Servers that don't accept `chat_template_kwargs` or `reasoning_effort` return 400/422: retry cleanly without it.
+      if (!ok(res) && (res.statusCode === 400 || res.statusCode === 422) && Object.keys(thinkExtra).length > 0) {
+        res.resume();
+        res = await send({});
+      }
+      const refusedCall = (error: string) => ({
+        reply: { role: 'assistant' as const, content: '' },
+        thinking: thinking.trim(),
+        silentMs: 0,
+        refused: error.slice(0, 300),
+      });
+      if (!ok(res)) {
+        const text = await responseText(res);
+        if (res.statusCode === 401 || res.statusCode === 403) {
+          throw new Error(`Unauthorized at ${label} (${ep.url}) — add an API key, or turn on Keyless API → Chat and inference in Unsloth.`);
+        }
+        if (REFUSED_CALL.test(text)) return refusedCall(text);
+        throw new Error(`${label}: ${text.slice(0, 300) || res.statusCode}`);
+      }
+
+      let content = '';
+      const rawCalls: Array<{ id?: string; name: string; arguments: string }> = [];
+      let lastOutput = Date.now();
+      let tokens: number | undefined;
+      let checked = 0;
+
+      const contentType = String(res.headers['content-type'] ?? '');
+      if (contentType.includes('application/json')) {
+        // Non-streaming JSON fallback if a server ignores `stream: true`.
+        const raw = await responseText(res);
+        const data = JSON.parse(raw) as {
+          error?: { message?: string } | string;
+          usage?: { completion_tokens?: number };
+          choices?: Array<{
+            message?: {
+              content?: string | null;
+              reasoning_content?: string | null;
+              reasoning?: string | null;
+              tool_calls?: Array<{ id?: string; function?: { name?: string; arguments?: string } }>;
+            };
+          }>;
+        };
+        if (data.error) {
+          const msg = typeof data.error === 'string' ? data.error : (data.error.message ?? JSON.stringify(data.error));
+          if (REFUSED_CALL.test(msg)) return refusedCall(msg);
+          throw new Error(`${label}: ${msg.slice(0, 300)}`);
+        }
+        const msg = data.choices?.[0]?.message;
+        thinking = msg?.reasoning_content ?? msg?.reasoning ?? '';
+        content = msg?.content ?? '';
+        for (const c of msg?.tool_calls ?? []) {
+          rawCalls.push({ ...(c.id ? { id: c.id } : {}), name: c.function?.name ?? '', arguments: c.function?.arguments ?? '{}' });
+        }
+        tokens = data.usage?.completion_tokens;
+      } else {
+        for await (const line of responseLines(res)) {
+          if (line.startsWith(':')) continue;
+          const trimmed = line.startsWith('data:') ? line.slice(5).trim() : line.trim();
+          if (!trimmed || trimmed === '[DONE]') continue;
+          let chunk: {
+            error?: { message?: string } | string;
+            usage?: { completion_tokens?: number };
+            choices?: Array<{
+              delta?: {
+                content?: string | null;
+                reasoning_content?: string | null;
+                reasoning?: string | null;
+                tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }>;
+              };
+            }>;
+          };
+          try {
+            chunk = JSON.parse(trimmed);
+          } catch {
+            throw new Error(`${label} sent a stream line that isn't JSON: ${trimmed.slice(0, 120)}`);
+          }
+          if (chunk.error) {
+            const msg = typeof chunk.error === 'string' ? chunk.error : (chunk.error.message ?? JSON.stringify(chunk.error));
+            res.destroy();
+            if (REFUSED_CALL.test(msg)) return refusedCall(msg);
+            throw new Error(`${label}: ${msg.slice(0, 300)}`);
+          }
+          if (chunk.usage?.completion_tokens !== undefined) tokens = chunk.usage.completion_tokens;
+          const delta = chunk.choices?.[0]?.delta;
+          const thought = delta?.reasoning_content ?? delta?.reasoning ?? '';
+          const text = delta?.content ?? '';
+          const tcs = delta?.tool_calls ?? [];
+          if (thought || text || tcs.length > 0) {
+            thinking += thought;
+            content += text;
+            for (const tc of tcs) {
+              const idx = tc.index ?? Math.max(0, rawCalls.length - 1);
+              rawCalls[idx] ??= { name: '', arguments: '' };
+              if (tc.id) rawCalls[idx]!.id = tc.id;
+              rawCalls[idx]!.name += tc.function?.name ?? '';
+              rawCalls[idx]!.arguments += tc.function?.arguments ?? '';
+            }
+            lastOutput = Date.now();
+            if (thinking.length + content.length - checked >= LOOP_CHECK_EVERY) {
+              checked = thinking.length + content.length;
+              const where = isRepeating(thinking) ? 'reasoning' : isRepeating(content) ? 'reply' : undefined;
+              if (where) {
+                res.destroy();
+                throw new StepLoopError(model, thinking.trim(), where);
+              }
+            }
+          }
+        }
+      }
+
+      const silentMs = Date.now() - lastOutput;
+      const calls: NonNullable<ChatMessage['tool_calls']> = [];
+      for (const rc of rawCalls) {
+        if (!rc || !rc.name) continue;
+        const argStr = rc.arguments.trim() || '{}';
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(argStr);
+        } catch (parseErr) {
+          return refusedCall(`invalid tool call arguments for ${rc.name}: ${(parseErr as Error).message}`);
+        }
+        calls.push({ ...(rc.id ? { id: rc.id } : {}), function: { name: rc.name, arguments: parsed } });
       }
       return {
         reply: { role: 'assistant', content, ...(calls.length > 0 && { tool_calls: calls }) },
