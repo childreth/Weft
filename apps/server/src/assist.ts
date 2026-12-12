@@ -440,6 +440,18 @@ function recent(history: ChatMessage[]): ChatMessage[] {
 
 /** Matches an Ollama model name with or without its implicit `:latest` tag. */
 const sameModel = (a: string | undefined, b: string) => a === b || a === `${b}:latest`;
+const sameSelection = (a: string[], b: string[]) => a.length === b.length && a.every((id, i) => id === b[i]);
+
+/** Short inline cue when the user switches selection mid-conversation so "this"/"it" doesn't bind to the previous turn's layer. */
+function selectionChangeNote(selected: Record<string, unknown>[], hadPrevious: boolean): string | null {
+  if (selected.length > 0) {
+    const names = selected
+      .map((n) => `"${String(n.name ?? 'Layer')}" (<${String(n.tag ?? 'div')}>, id "${String(n.id)}")`)
+      .join(', ');
+    return `[Current selection changed to: ${names}. "this"/"these"/"it" refers to this selection (full tree/styles in the system prompt), not earlier layers in the conversation.]`;
+  }
+  return hadPrevious ? '[Selection cleared: nothing is selected now.]' : null;
+}
 
 export interface AssistModelsResult {
   models: AssistModel[];
@@ -760,20 +772,29 @@ ${selection}`;
     /** What a trace needs from the turn, gathered from what the editor is told. */
     const profile = profileFor(req.model, req.profile);
     const selection = req.selection ?? [];
+    const hadHistory = session.history.length > 0;
+    const prevSelection = session.lastSelection;
+    // Snapshot the selection once: re-reading it after edits makes models think their change was already there.
+    const selectedSnapshot = this.selected(req);
     // Small models see the selection only in the system prompt, so stale history on another
     // layer pulls them back to the old node id. Moving to a different selection starts a fresh
     // history while keeping session.turns/undo intact; staying on it (or deselecting for "undo") keeps history.
     if (
       profile === 'small' &&
       selection.length > 0 &&
-      session.lastSelection.length > 0 &&
-      !selection.some((id) => session.lastSelection.includes(id))
+      prevSelection.length > 0 &&
+      !selection.some((id) => prevSelection.includes(id))
     ) {
       session.history = [];
     }
-    if (selection.length > 0) session.lastSelection = [...selection];
-    session.history.push({ role: 'user', content: req.prompt });
-    const outcome = { started: Date.now(), answered: false, errors: [] as string[], refused: 0, refusedEdits: 0, system: '', tools: [] as OllamaTool[], cloud: false, profile, selected: [] as Record<string, unknown>[], lost: [] as TraceLost[] };
+    const selectionNote =
+      profile === 'full' && hadHistory && !sameSelection(selection, prevSelection)
+        ? selectionChangeNote(selectedSnapshot, prevSelection.length > 0)
+        : null;
+    if (profile === 'full') session.lastSelection = [...selection];
+    else if (selection.length > 0) session.lastSelection = [...selection];
+    session.history.push({ role: 'user', content: selectionNote ? `${selectionNote}\n${req.prompt}` : req.prompt });
+    const outcome = { started: Date.now(), answered: false, errors: [] as string[], refused: 0, refusedEdits: 0, system: '', tools: [] as OllamaTool[], cloud: false, profile, selected: selectedSnapshot, lost: [] as TraceLost[] };
     const emit = (e: AssistEvent) => {
       if (e.type === 'message') outcome.answered = true;
       if (e.type === 'error') outcome.errors.push(e.message);
@@ -790,8 +811,6 @@ ${selection}`;
       const tools = profile === 'small' ? smallTools(session.tools, { canUndo: depth > 0 && session.history.length > 1 }) : toolsFor(session.tools, info);
       outcome.tools = tools;
       outcome.cloud = !!info?.cloud;
-      // Snapshot the selection once: re-reading it after edits makes models think their change was already there.
-      outcome.selected = this.selected(req);
       const system = this.systemPrompt(outcome.selected, info, profile);
       /** One model call. Its reasoning is shown, not kept in the history sent back. */
       const ask = async (prompt: string, offered?: OllamaTool[], extra?: ChatMessage[]) => {

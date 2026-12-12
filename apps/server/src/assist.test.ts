@@ -364,6 +364,33 @@ describe('assist', () => {
     expect(doc.getNode(title)!.styles.color).toBeUndefined();
   });
 
+  it('announces selection changes inline on follow-up turns so "this" refers to the newly selected layer', async () => {
+    const doc = server.rooms.get('assist').doc;
+    const artboard = doc.createNode({ type: 'frame', name: 'Dash', frame: { x: 0, y: 0, width: 400, height: 600 } });
+    const card = doc.createNode({ type: 'frame', parentId: artboard, name: 'Glucose card' });
+    const menu = doc.createNode({ type: 'frame', tag: 'nav', parentId: artboard, name: 'Menu bar' });
+    const session = 'selection-switch-session';
+
+    // Turn 1: Glucose card selected (first turn — clean user prompt, no redundant prefix).
+    await chat({ session, prompt: 'fix the chart', selection: [card] });
+    expect(requests.at(-1)!.messages.at(-1)!.content).toBe('fix the chart');
+
+    // Turn 2: User switches selection to Menu bar and asks to make "this" a component.
+    await chat({ session, prompt: 'can you make this a component', selection: [menu] });
+    const turn2User = requests.at(-1)!.messages.at(-1)!.content;
+    expect(turn2User).toContain('Current selection changed to: "Menu bar" (<nav>, id "');
+    expect(turn2User).toContain(menu);
+    expect(turn2User).toContain('can you make this a component');
+
+    // Turn 3: Same selection — no redundant change prefix.
+    await chat({ session, prompt: 'add a link', selection: [menu] });
+    expect(requests.at(-1)!.messages.at(-1)!.content).toBe('add a link');
+
+    // Turn 4: Selection cleared — tells the model nothing is selected now.
+    await chat({ session, prompt: 'look at the whole page', selection: [] });
+    expect(requests.at(-1)!.messages.at(-1)!.content).toContain('[Selection cleared: nothing is selected now.]');
+  });
+
   it('parses array and object arguments a model sent as JSON strings', async () => {
     const doc = server.rooms.get('assist').doc;
     replies = [
