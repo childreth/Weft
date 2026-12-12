@@ -46,6 +46,18 @@ const modelKey = (m: Pick<AssistModel, 'name' | 'provider'>) => (m.provider === 
 const findModel = (list: AssistModel[] | null, key: string) =>
   list?.find((m) => modelKey(m) === key) ?? list?.find((m) => m.name === key);
 
+function layerGlyph(node: { component?: boolean; instance?: unknown; storybook?: unknown; type: string; tag: string }): string {
+  if (node.component) return '◆';
+  if (node.instance) return '◇';
+  if (node.storybook) return '✦';
+  if (node.type === 'text') return 'T';
+  if (node.tag === 'img') return '◪';
+  return '#';
+}
+function layerLabel(node: { type: string; text?: string; name: string }): string {
+  return node.type === 'text' && node.text && node.name === 'Text' ? node.text : node.name;
+}
+
 const MODEL_KEY = 'weft:assist-model';
 const SPEAK_KEY = 'weft:assist-speak';
 const SPEECH_MODEL_KEY = 'weft:assist-speech-model';
@@ -371,6 +383,9 @@ function AssistPrompt() {
   const cloudOllama = models?.filter((m) => m.cloud && (m.provider ?? 'ollama') === 'ollama') ?? [];
   const cloudOpenAI = models?.filter((m) => m.cloud && m.provider === 'openai') ?? [];
   const openaiLabel = openai?.label ?? localOpenAI[0]?.providerLabel ?? cloudOpenAI[0]?.providerLabel ?? 'OpenAI API';
+  const selectedNodes = selection
+    .map((id) => scene.nodes.get(id))
+    .filter((n): n is NonNullable<typeof n> => !!n);
   const target =
     selection.length === 1 ? (scene.nodes.get(selection[0]!)?.name ?? 'the selection') : selection.length > 1 ? `${selection.length} layers` : 'the canvas';
 
@@ -470,6 +485,44 @@ function AssistPrompt() {
         </div>
       )}
       <form className="gf-assist-bar" onSubmit={submit}>
+        {selectedNodes.length > 0 && (
+          <div className="gf-assist-selection" data-testid="assist-selection">
+            {selectedNodes.slice(0, 4).map((node) => {
+              const label = layerLabel(node);
+              return (
+                <span key={node.id} className="gf-assist-sel-pill" title={`${label} <${node.tag}>`}>
+                  <span className="gf-assist-sel-glyph" aria-hidden="true">
+                    {layerGlyph(node)}
+                  </span>
+                  <span className="gf-assist-sel-name">{label}</span>
+                  <button
+                    type="button"
+                    className="gf-assist-sel-remove"
+                    aria-label={`Remove ${label} from selection`}
+                    title="Deselect"
+                    onClick={() => useEditor.getState().select(selection.filter((id) => id !== node.id))}
+                  >
+                    ×
+                  </button>
+                </span>
+              );
+            })}
+            {selectedNodes.length > 4 && (
+              <span className="gf-assist-sel-pill is-more" title={`${selectedNodes.length} layers selected`}>
+                <span className="gf-assist-sel-name">+{selectedNodes.length - 4} more</span>
+                <button
+                  type="button"
+                  className="gf-assist-sel-remove"
+                  aria-label="Clear selection"
+                  title="Clear selection"
+                  onClick={() => useEditor.getState().select([])}
+                >
+                  ×
+                </button>
+              </span>
+            )}
+          </div>
+        )}
         <textarea
           className="gf-assist-input"
           aria-label="Ask the model"

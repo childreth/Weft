@@ -43,6 +43,9 @@ test('prompt streams tool steps and the reply; Undo reverts the turn', async ({ 
     window.weft.editor.getState().select([id]);
     return id;
   });
+  const selBar = page.getByTestId('assist-selection');
+  await expect(selBar).toContainText('Features');
+  await page.screenshot({ path: 'test-results/m3-assist-selection-pill.png' });
   const input = page.getByLabel('Ask the model');
   await expect(input).toHaveAttribute('placeholder', 'Ask the local model to edit Features…');
   await expect(page.getByLabel('Assist model')).toHaveValue('qwen3.8:27b-mlx');
@@ -78,6 +81,11 @@ test('prompt streams tool steps and the reply; Undo reverts the turn', async ({ 
   await expect(log).toContainText('Undid 1 change.');
   expect(undone).toBe(true);
   await expect(page.getByRole('button', { name: 'Undo assist change' })).toBeDisabled();
+
+  // Clicking × on the selection pill deselects that layer.
+  await selBar.getByRole('button', { name: 'Remove Features from selection' }).click();
+  await expect(selBar).toHaveCount(0);
+  await expect(input).toHaveAttribute('placeholder', 'Ask the local model to edit the canvas…');
 
   // The model choice is remembered.
   await page.reload();
