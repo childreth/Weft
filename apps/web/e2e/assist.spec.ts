@@ -43,6 +43,9 @@ test('prompt streams tool steps and the reply; Undo reverts the turn', async ({ 
     window.weft.editor.getState().select([id]);
     return id;
   });
+  const selBar = page.getByTestId('assist-selection');
+  await expect(selBar).toContainText('Features');
+  await page.screenshot({ path: 'test-results/m3-assist-selection-pill.png' });
   const input = page.getByLabel('Ask the model');
   await expect(input).toHaveAttribute('placeholder', 'Ask the local model to edit Features…');
   await expect(page.getByLabel('Assist model')).toHaveValue('qwen3.8:27b-mlx');
@@ -78,6 +81,11 @@ test('prompt streams tool steps and the reply; Undo reverts the turn', async ({ 
   await expect(log).toContainText('Undid 1 change.');
   expect(undone).toBe(true);
   await expect(page.getByRole('button', { name: 'Undo assist change' })).toBeDisabled();
+
+  // Clicking × on the selection pill deselects that layer.
+  await selBar.getByRole('button', { name: 'Remove Features from selection' }).click();
+  await expect(selBar).toHaveCount(0);
+  await expect(input).toHaveAttribute('placeholder', 'Ask the local model to edit the canvas…');
 
   // The model choice is remembered.
   await page.reload();
@@ -307,4 +315,75 @@ test('shows why assist is unavailable, with a retry', async ({ page }) => {
 test('offline documents explain that assist needs the server', async ({ page }) => {
   await page.goto('/?ephemeral');
   await expect(page.getByTestId('assist')).toContainText('Assist needs the Weft server');
+});
+
+test('connects an OpenAI-compatible API (Unsloth Studio) without Ollama and sends provider: openai', async ({ page }) => {
+  const endpointPosts: Array<Record<string, unknown>> = [];
+  const chatPosts: Array<Record<string, unknown>> = [];
+
+  await page.route('**/assist/endpoint', (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    endpointPosts.push(body);
+    if (body.url === null) {
+      return route.fulfill({ json: { openai: null, models: [] } });
+    }
+    return route.fulfill({
+      json: {
+        openai: { url: 'http://127.0.0.1:8888/v1', label: 'Unsloth', hasKey: true, cloud: false },
+        models: [
+          {
+            name: 'unsloth/Qwen3.5-35B-A3B-GGUF',
+            provider: 'openai',
+            providerLabel: 'Unsloth',
+            size: 0,
+            thinking: true,
+            thinkLevels: false,
+            vision: true,
+            cloud: false,
+          },
+        ],
+      },
+    });
+  });
+
+  await page.route('**/assist/chat', (route) => {
+    chatPosts.push(route.request().postDataJSON());
+    return route.fulfill({
+      contentType: 'application/x-ndjson',
+      body: [{ type: 'message', text: 'Edited via Unsloth.' }, { type: 'done', edits: 0 }].map((e) => JSON.stringify(e)).join('\n') + '\n',
+    });
+  });
+
+  // Start with Ollama unreachable; Assist still lets the user open the API panel and connect Unsloth.
+  await open(page, { status: 503, json: { error: "Ollama isn't reachable at http://127.0.0.1:11434" } });
+  await expect(page.getByTestId('assist-status')).toContainText("Ollama isn't reachable");
+
+  await page.getByTestId('assist-endpoint-btn').click();
+  const panel = page.getByTestId('assist-endpoint-panel');
+  await expect(panel).toBeVisible();
+  await panel.getByRole('button', { name: 'Unsloth :8888' }).click();
+  await expect(panel.getByLabel('OpenAI API base URL')).toHaveValue('http://127.0.0.1:8888');
+  await panel.getByLabel('OpenAI API key').fill('sk-unsloth-demo');
+  await panel.getByRole('button', { name: 'Connect' }).click();
+
+  await expect(panel).toContainText('Connected to Unsloth · 1 model');
+  await expect(page.getByLabel('Assist model')).toHaveValue('openai::unsloth/Qwen3.5-35B-A3B-GGUF');
+  await expect(page.getByLabel('Assist model').locator('optgroup')).toHaveAttribute('label', 'Local · Unsloth');
+  expect(endpointPosts[0]).toEqual({ url: 'http://127.0.0.1:8888', apiKey: 'sk-unsloth-demo' });
+
+  await page.screenshot({ path: 'test-results/m3-assist-openai-endpoint.png' });
+
+  // Send a prompt and confirm `provider: 'openai'` is forwarded.
+  await panel.getByRole('button', { name: 'Close API settings' }).click();
+  await expect(panel).toBeHidden();
+  await page.getByLabel('Ask the model').fill('make the card brighter');
+  await page.getByLabel('Ask the model').press('Enter');
+  await expect(page.getByTestId('assist-log')).toContainText('Edited via Unsloth.');
+  expect(chatPosts[0]).toMatchObject({ model: 'unsloth/Qwen3.5-35B-A3B-GGUF', provider: 'openai', prompt: 'make the card brighter' });
+
+  // Disconnect clears the endpoint.
+  await page.getByTestId('assist-endpoint-btn').click();
+  await page.getByTestId('assist-endpoint-panel').getByRole('button', { name: 'Disconnect' }).click();
+  await expect(page.getByTestId('assist-endpoint-panel')).toContainText('Disconnected');
+  expect(endpointPosts[1]).toEqual({ url: null });
 });
