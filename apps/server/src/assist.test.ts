@@ -774,8 +774,10 @@ describe('OpenAI-compatible Assist (Unsloth Studio / LM Studio)', () => {
           JSON.stringify({
             object: 'list',
             data: [
-              { id: 'unsloth/Qwen3.5-35B-A3B-GGUF', context_length: 65536 },
-              { id: 'qwen3-vl-8b', max_model_len: 32768 },
+              { id: 'ollama/flint-1.1:40b', loaded: false },
+              { id: 'unsloth/bge-small-en-v1.5-GGUF', loaded: false },
+              { id: 'unsloth/Qwen4-35B-A3B-GGUF', context_length: 155648, loaded: true, status: { value: 'loaded' } },
+              { id: 'qwen3-vl-8b', max_model_len: 32768, loaded: false },
             ],
           }),
         );
@@ -850,9 +852,10 @@ describe('OpenAI-compatible Assist (Unsloth Studio / LM Studio)', () => {
       expect(okBody.ollamaError).toBeDefined();
       expect(okBody.openai).toEqual({ url: `${oaiUrl}/v1`, label: 'Unsloth', hasKey: true, cloud: false });
       expect(JSON.stringify(okBody)).not.toContain('sk-unsloth-secret');
-      expect(okBody.models.map((m) => m.name)).toEqual(['qwen3-vl-8b', 'unsloth/Qwen3.5-35B-A3B-GGUF']);
-      expect(okBody.models.find((m) => m.name === 'unsloth/Qwen3.5-35B-A3B-GGUF')).toMatchObject({
-        name: 'unsloth/Qwen3.5-35B-A3B-GGUF',
+      // Loaded model sorts first, non-ollama before ollama/* proxies, and embedding models (bge-*) are excluded.
+      expect(okBody.models.map((m) => m.name)).toEqual(['unsloth/Qwen4-35B-A3B-GGUF', 'qwen3-vl-8b', 'ollama/flint-1.1:40b']);
+      expect(okBody.models[0]).toMatchObject({
+        name: 'unsloth/Qwen4-35B-A3B-GGUF',
         provider: 'openai',
         providerLabel: 'Unsloth',
         thinking: true,
@@ -873,7 +876,7 @@ describe('OpenAI-compatible Assist (Unsloth Studio / LM Studio)', () => {
         models: Array<{ name: string; provider: string }>;
       };
       expect(listBody.openai).toMatchObject({ url: `${oaiUrl}/v1`, label: 'Unsloth', hasKey: true });
-      expect(listBody.models.map((m) => m.name)).toEqual(['qwen3-vl-8b', 'unsloth/Qwen3.5-35B-A3B-GGUF']);
+      expect(listBody.models.map((m) => m.name)).toEqual(['unsloth/Qwen4-35B-A3B-GGUF', 'qwen3-vl-8b', 'ollama/flint-1.1:40b']);
 
       // 3. SSE streaming: reasoning_content + chunked tool_calls + FIFO tool_call_id matching + document edit + undo.
       const doc = oaiGrid.rooms.get('oai-doc').doc;
@@ -923,7 +926,7 @@ describe('OpenAI-compatible Assist (Unsloth Studio / LM Studio)', () => {
         body: JSON.stringify({
           doc: 'oai-doc',
           session: 'oai-session-1',
-          model: 'unsloth/Qwen3.5-35B-A3B-GGUF',
+          model: 'unsloth/Qwen4-35B-A3B-GGUF',
           provider: 'openai',
           prompt: 'Change the title to Updated via Unsloth',
           selection: [title],
@@ -935,6 +938,9 @@ describe('OpenAI-compatible Assist (Unsloth Studio / LM Studio)', () => {
       expect(events.some((e) => e.type === 'message' && e.text === 'Updated the title.')).toBe(true);
       expect(events.at(-1)).toMatchObject({ type: 'done', edits: 1 });
       expect(doc.getNode(title)?.text).toBe('Updated via Unsloth');
+      // Vision model gets get_screenshot in its offered tools.
+      const offeredTools = (oaiRequests[0]!.body.tools as Array<{ function: { name: string } }>).map((t) => t.function.name);
+      expect(offeredTools).toContain('get_screenshot');
 
       // Follow-up request must carry matching tool_call_id on both assistant and tool messages.
       const followUp = oaiRequests.at(-1)!.body.messages as Array<Record<string, unknown>>;
@@ -961,7 +967,7 @@ describe('OpenAI-compatible Assist (Unsloth Studio / LM Studio)', () => {
         body: JSON.stringify({
           doc: 'oai-doc',
           session: 'oai-session-2',
-          model: 'unsloth/Qwen3.5-35B-A3B-GGUF',
+          model: 'unsloth/Qwen4-35B-A3B-GGUF',
           provider: 'openai',
           prompt: 'Just say hi',
           think: 'off',
@@ -1003,7 +1009,7 @@ describe('OpenAI-compatible Assist (Unsloth Studio / LM Studio)', () => {
         body: JSON.stringify({
           doc: 'oai-doc',
           session: 'oai-session-3',
-          model: 'unsloth/Qwen3.5-35B-A3B-GGUF',
+          model: 'unsloth/Qwen4-35B-A3B-GGUF',
           provider: 'openai',
           prompt: 'Edit something',
         }),

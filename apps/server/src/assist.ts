@@ -282,8 +282,9 @@ export interface OpenAIEndpointInfo {
   cloud: boolean;
 }
 
-const OPENAI_THINKING_NAME = /(?:qwen-?3|deepseek-r1|qwq|gemma-?4|gpt-oss|granite-?4|thinking|reason|^o[134](?:\b|-))/i;
-const OPENAI_VISION_NAME = /(?:[-_]vl\b|vision|qwen-?3\.5|gemma-?4|llava|pixtral|internvl|minicpm-v)/i;
+const OPENAI_THINKING_NAME = /(?:qwen-?[34]|deepseek-r1|deepseek-v4|qwq|gemma-?4|gpt-oss|granite-?4|flint|inkling|kimi|glm-?[45]|muse|thinking|reason|^o[134](?:\b|-))/i;
+const OPENAI_VISION_NAME = /(?:[-_]vl\b|vision|omni|qwen-?3\.[58]|qwen-?4|gemma-?4|llava|pixtral|internvl|minicpm-v)/i;
+const OPENAI_EMBEDDING_NAME = /(?:^|\/)(?:bge-|nomic-embed|text-embedding|mxbai-embed|snowflake-arctic-embed|all-minilm)/i;
 
 interface OllamaTool {
   type: 'function';
@@ -608,18 +609,21 @@ export class Assistant {
         modalities?: string[];
         context_length?: number;
         max_model_len?: number;
+        loaded?: boolean;
+        status?: { value?: string };
       }>;
-      models?: Array<{ id?: string; name?: string; capabilities?: string[]; context_length?: number }>;
+      models?: Array<{ id?: string; name?: string; capabilities?: string[]; context_length?: number; loaded?: boolean }>;
     };
     const raw = payload.data ?? payload.models ?? [];
     const cloud = isRemoteEndpoint(ep.url);
-    const out: AssistModel[] = [];
+    const out: Array<AssistModel & { _loaded: boolean }> = [];
     for (const item of raw) {
       const id = item.id ?? item.name;
       if (!id) continue;
       if (Array.isArray(item.capabilities) && item.capabilities.length > 0 && !item.capabilities.includes('tools') && item.capabilities.includes('embedding')) {
         continue;
       }
+      if (!Array.isArray(item.capabilities) && OPENAI_EMBEDDING_NAME.test(id)) continue;
       const ctx = item.context_length ?? (item as { max_model_len?: number }).max_model_len;
       if (typeof ctx === 'number' && Number.isFinite(ctx) && ctx > 0) this.openaiContextLengths.set(id, ctx);
       const thinking = Array.isArray(item.capabilities)
@@ -630,6 +634,7 @@ export class Assistant {
         : Array.isArray((item as { modalities?: string[] }).modalities)
           ? (item as { modalities: string[] }).modalities.includes('image')
           : OPENAI_VISION_NAME.test(id);
+      const isLoaded = item.loaded === true || (item as { status?: { value?: string } }).status?.value === 'loaded';
       out.push({
         name: id,
         provider: 'openai',
@@ -639,9 +644,17 @@ export class Assistant {
         thinkLevels: thinking && THINK_LEVEL_MODELS.test(id),
         vision,
         cloud,
+        _loaded: isLoaded,
       });
     }
-    return out.sort((a, b) => a.name.localeCompare(b.name));
+    return out
+      .sort(
+        (a, b) =>
+          Number(b._loaded) - Number(a._loaded) ||
+          Number(a.name.startsWith('ollama/')) - Number(b.name.startsWith('ollama/')) ||
+          a.name.localeCompare(b.name),
+      )
+      .map(({ _loaded: _, ...m }) => m);
   }
 
   /** Queries Ollama and (when configured) the OpenAI-compatible server in parallel so either works on its own. */
