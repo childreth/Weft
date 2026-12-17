@@ -6,6 +6,7 @@ import {
   componentSlots,
   defaultSlotName,
   getStyleMeta,
+  storybookSlots,
   type PropSpec,
   type SceneNode,
   type StyleProp,
@@ -584,17 +585,19 @@ export function InstancePropsSection({ node }: { node: SceneNode }) {
   );
 }
 
-/** Shown in the Layer section for a direct child of a multi-slot instance so the user can pick which slot it fills. */
+/** Shown in the Layer section for a direct child of a multi-slot instance or slotted Storybook component so the user can pick which slot it fills. */
 export function ChildSlotRow({ node }: { node: SceneNode }) {
   const parent = useNode(node.parentId ?? '');
   const compId = parent?.instance?.component ?? '';
   const compVersion = useComponentVersion(compId);
-  const slots = useMemo(
+  const compSlots = useMemo(
     () => (compId ? componentSlots(compId, sceneLookup) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [compId, compVersion],
   );
-  if (!parent?.instance || (slots.length <= 1 && !node.slot)) return null;
+  const sbSlots = parent?.storybook ? storybookSlots(parent.storybook) : [];
+  const slots = parent?.instance ? compSlots : sbSlots;
+  if ((!parent?.instance && !parent?.storybook) || (slots.length <= 1 && !node.slot)) return null;
   const fallback = defaultSlotName(slots) ?? '';
   const current = node.slot && slots.includes(node.slot) ? node.slot : fallback;
   return (
@@ -604,7 +607,7 @@ export function ChildSlotRow({ node }: { node: SceneNode }) {
         aria-label="Target slot"
         data-testid="child-slot-select"
         value={current}
-        title="Which slot of the parent component instance this layer fills"
+        title="Which slot of the parent component this layer fills"
         onChange={(e) => {
           const next = e.target.value;
           run(() => doc.updateNode(node.id, { slot: next === fallback ? null : next }));

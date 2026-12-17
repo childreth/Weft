@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import type { SceneNode, StorybookArgType, StorybookArgValue } from '@weft/core';
+import { storybookSlots, type SceneNode, type StorybookArgType, type StorybookArgValue } from '@weft/core';
+import { useChildren } from '../editor/editor';
 import {
   fetchStoryMeta,
   refreshStorybookSnapshot,
@@ -18,6 +19,8 @@ import { CommitInput, Row, Section } from './controls';
  */
 export function StorybookPropsSection({ node }: { node: SceneNode }) {
   const sb = node.storybook!;
+  const childIds = useChildren(node.id);
+  const slots = storybookSlots(sb);
   const url = useStorybookUrl();
   const catalog = useStorybookCatalog();
   const meta = useStorybookMeta(url, sb.storyId);
@@ -171,6 +174,18 @@ export function StorybookPropsSection({ node }: { node: SceneNode }) {
         );
       })}
 
+      {slots.length > 0 && (
+        <Row label="Slots">
+          <div className="gf-sb-slots" data-testid="storybook-slots" title="Drop or insert Weft layers inside this Storybook component to fill its slots">
+            {slots.map((s) => (
+              <span key={s} className="gf-sb-slot-pill">
+                ⊞ {s}
+              </span>
+            ))}
+          </div>
+        </Row>
+      )}
+
       <Row label="Interact">
         <label
           className="gf-sb-check"
@@ -185,6 +200,9 @@ export function StorybookPropsSection({ node }: { node: SceneNode }) {
           <span>Live JS iframe</span>
         </label>
       </Row>
+      {sb.live && childIds.length > 0 && (
+        <p className="gf-note">Slotted Weft layers stay in Shadow DOM during Interact mode so your children remain visible.</p>
+      )}
 
       <div className="gf-presets">
         {url && (

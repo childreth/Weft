@@ -4,6 +4,7 @@ import {
   MAX_SNAPSHOT_HTML_CHARS,
   mergeStorybookGlobalCss,
   normalizeStorybookUrl,
+  PROP_NAME,
   sanitizeStorybookCss,
   sanitizeStorybookHtml,
   storybookIframeUrl,
@@ -378,16 +379,130 @@ const EXTRACT_AND_MEASURE = `async function ({ storyId, width, fillWidth }) {
       var nestedShadowCss = [];
       var inlineStyleTexts = [];
 
+      // Slot detection (3 priorities):
+      // 1. Explicit data-weft-slot="<name>" attributes
+      // 2. Container Web Component Shadow DOM <slot> / <slot name="...">
+      // 3. Shadcn/Radix data-slot container regions (card-content, dialog-content, card-footer, ...)
+      var toSlotName = function (raw) {
+        var trimmed = (raw || '').trim();
+        if (!trimmed) return 'children';
+        var words = trimmed.split(/[^a-zA-Z0-9]+/).filter(Boolean);
+        if (!words.length) return 'children';
+        var joined = words.map(function (w) {
+          var s = w === w.toUpperCase() ? w.toLowerCase() : w;
+          return s.charAt(0).toUpperCase() + s.slice(1);
+        }).join('');
+        var camel = joined.charAt(0).toLowerCase() + joined.slice(1);
+        return /^[a-z][a-zA-Z0-9]{0,39}$/.test(camel) ? camel : 'children';
+      };
+      var slotMap = new Map();
+      var detectedSlots = [];
+      var claimedEls = [];
+      var isUnderClaimed = function (el) {
+        for (var ci = 0; ci < claimedEls.length; ci++) {
+          if (claimedEls[ci] === el || claimedEls[ci].contains(el)) return true;
+        }
+        return false;
+      };
+      var claimElementSlot = function (el, name) {
+        if (!el || isUnderClaimed(el) || detectedSlots.indexOf(name) !== -1 || detectedSlots.length >= 16) return;
+        slotMap.set(el, { kind: 'element', name: name });
+        detectedSlots.push(name);
+        claimedEls.push(el);
+      };
+
+      // Priority 1: Explicit data-weft-slot markers.
+      var explicitSlotEls = root.querySelectorAll('[data-weft-slot]');
+      for (var exi = 0; exi < explicitSlotEls.length; exi++) {
+        var exEl = explicitSlotEls[exi];
+        claimElementSlot(exEl, toSlotName(exEl.getAttribute('data-weft-slot')));
+      }
+
+      // Priority 2: Native Shadow DOM <slot> on container Web Components (Carbon, Shoelace, Lit, FAST).
+      if (detectedSlots.length === 0) {
+        var NON_CONTAINER_CE = /(?:button|link|tag|badge|chip|icon|spinner|loading|skeleton|divider|progress|checkbox|radio|toggle|switch|slider|input|textarea|select|date-picker|search|tooltip|breadcrumb-item|tab)$/i;
+        var allLight = Array.from(root.querySelectorAll('*'));
+        for (var lci = 0; lci < allLight.length; lci++) {
+          var ce = allLight[lci];
+          if (!ce.tagName || ce.tagName.indexOf('-') === -1 || !ce.shadowRoot || isUnderClaimed(ce)) continue;
+          if (NON_CONTAINER_CE.test(ce.tagName)) continue;
+          var srSlots = Array.from(ce.shadowRoot.querySelectorAll('slot'));
+          if (srSlots.length === 0) continue;
+          var hostSlots = [];
+          for (var sli = 0; sli < srSlots.length; sli++) {
+            var rawSName = (srSlots[sli].getAttribute('name') || '').trim();
+            var weftSName = rawSName ? toSlotName(rawSName) : 'children';
+            if (detectedSlots.indexOf(weftSName) !== -1 || detectedSlots.length >= 16) continue;
+            hostSlots.push({ rawName: rawSName, weftName: weftSName });
+            detectedSlots.push(weftSName);
+          }
+          if (hostSlots.length > 0) {
+            slotMap.set(ce, { kind: 'host', slots: hostSlots });
+            claimedEls.push(ce);
+          }
+        }
+      }
+
+      // Priority 3: Shadcn / Radix data-slot container regions.
+      if (detectedSlots.length === 0) {
+        var DATA_SLOT_CONTENT = {
+          'card-content': 'children',
+          'dialog-content': 'children',
+          'sheet-content': 'children',
+          'drawer-content': 'children',
+          'popover-content': 'children',
+          'accordion-content': 'children',
+          'tabs-content': 'children',
+          'collapsible-content': 'children',
+          'hover-card-content': 'children',
+          'alert-description': 'children',
+          'content': 'children',
+          'body': 'children',
+          'children': 'children',
+        };
+        var DATA_SLOT_AUX = {
+          'card-header': 'header',
+          'dialog-header': 'header',
+          'sheet-header': 'header',
+          'drawer-header': 'header',
+          'header': 'header',
+          'card-footer': 'footer',
+          'dialog-footer': 'footer',
+          'sheet-footer': 'footer',
+          'drawer-footer': 'footer',
+          'footer': 'footer',
+          'card-action': 'actions',
+          'actions': 'actions',
+        };
+        var dsEls = Array.from(root.querySelectorAll('[data-slot]'));
+        var hasContentSlot = dsEls.some(function (el) {
+          var v = (el.getAttribute('data-slot') || '').trim().toLowerCase();
+          return Boolean(DATA_SLOT_CONTENT[v]);
+        });
+        if (hasContentSlot) {
+          for (var dsi = 0; dsi < dsEls.length; dsi++) {
+            var dsEl = dsEls[dsi];
+            var dsVal = (dsEl.getAttribute('data-slot') || '').trim().toLowerCase();
+            var mappedName = DATA_SLOT_CONTENT[dsVal] || DATA_SLOT_AUX[dsVal];
+            if (mappedName) claimElementSlot(dsEl, mappedName);
+          }
+        }
+      }
+
+      var serializeNode = function (n, parentTag) {
+        if (n.nodeType === 3) {
+          return (parentTag === 'STYLE') ? n.nodeValue : escHtml(n.nodeValue);
+        } else if (n.nodeType === 1) {
+          return serializeElement(n);
+        }
+        return '';
+      };
+
       var serializeChildren = function (parent) {
         var out = '';
         var kids = parent.childNodes;
         for (var i = 0; i < kids.length; i++) {
-          var n = kids[i];
-          if (n.nodeType === 3) {
-            out += (parent.tagName === 'STYLE') ? n.nodeValue : escHtml(n.nodeValue);
-          } else if (n.nodeType === 1) {
-            out += serializeElement(n);
-          }
+          out += serializeNode(kids[i], parent.tagName);
         }
         return out;
       };
@@ -455,8 +570,34 @@ const EXTRACT_AND_MEASURE = `async function ({ storyId, width, fillWidth }) {
             serializeChildren(el.shadowRoot) +
             '</template>';
         }
+        var slotSpec = slotMap.get(el);
         if (upper === 'TEXTAREA') {
           inner += escHtml(el.value || '');
+        } else if (slotSpec && slotSpec.kind === 'element') {
+          var fallbackHtml = serializeChildren(el);
+          var slotTag = slotSpec.name === 'children' ? '<slot>' : '<slot name="' + escAttr(slotSpec.name) + '">';
+          inner += slotTag + fallbackHtml + '</slot>';
+        } else if (slotSpec && slotSpec.kind === 'host') {
+          var byRawSlot = new Map();
+          var unclaimed = '';
+          var rawNameSet = new Set(slotSpec.slots.map(function (s) { return s.rawName; }));
+          var hostKids = el.childNodes;
+          for (var hki = 0; hki < hostKids.length; hki++) {
+            var hk = hostKids[hki];
+            var hkSlot = hk.nodeType === 1 && hk.getAttribute ? (hk.getAttribute('slot') || '').trim() : '';
+            if (rawNameSet.has(hkSlot)) {
+              byRawSlot.set(hkSlot, (byRawSlot.get(hkSlot) || '') + serializeNode(hk, el.tagName));
+            } else {
+              unclaimed += serializeNode(hk, el.tagName);
+            }
+          }
+          for (var hsi = 0; hsi < slotSpec.slots.length; hsi++) {
+            var hs = slotSpec.slots[hsi];
+            var namePart = hs.weftName === 'children' ? '' : ' name="' + escAttr(hs.weftName) + '"';
+            var forwardPart = hs.rawName ? ' slot="' + escAttr(hs.rawName) + '"' : '';
+            inner += '<slot' + namePart + forwardPart + '>' + (byRawSlot.get(hs.rawName) || '') + '</slot>';
+          }
+          inner += unclaimed;
         } else {
           inner += serializeChildren(el);
         }
@@ -686,6 +827,7 @@ const EXTRACT_AND_MEASURE = `async function ({ storyId, width, fillWidth }) {
           html: snapHtml,
           css: hostStart + '\\n' + scopedParts.join('\\n') + '\\n' + hostEnd,
           globalCss: globalParts.join('\\n'),
+          slots: detectedSlots,
         };
       }
     }
@@ -872,7 +1014,7 @@ export class StorybookBridge {
         box: { x: number; y: number; width: number; height: number };
         rawArgTypes: Record<string, Record<string, unknown>> | null;
         rawInitialArgs: Record<string, unknown> | null;
-        domSnapshot: { html: string; css: string; globalCss: string } | null;
+        domSnapshot: { html: string; css: string; globalCss: string; slots?: string[] } | null;
       };
       if (measured.storyError) {
         let hint = '';
@@ -903,12 +1045,16 @@ export class StorybookBridge {
         cleanHtml!.length <= MAX_SNAPSHOT_HTML_CHARS &&
         cleanCss!.length <= MAX_SNAPSHOT_CSS_CHARS &&
         (!cleanGlobalCss || cleanGlobalCss.length <= MAX_SNAPSHOT_CSS_CHARS);
+      const detectedSlots = Array.isArray(measured.domSnapshot?.slots)
+        ? [...new Set(measured.domSnapshot!.slots.filter((s): s is string => typeof s === 'string' && PROP_NAME.test(s)))]
+        : [];
       const snapshot: StorybookSnapshot = {
         src: assetRef(stored.name),
         width: measured.box.width,
         height: measured.box.height,
         ...(includeDom ? { html: cleanHtml, css: cleanCss } : {}),
         ...(includeDom && cleanGlobalCss ? { globalCss: cleanGlobalCss } : {}),
+        ...(includeDom && detectedSlots.length > 0 ? { slots: detectedSlots } : {}),
       };
       const meta = normalizeStoryMeta(measured.rawArgTypes, measured.rawInitialArgs);
       const result: StorybookRenderResult = { snapshot, ...meta };

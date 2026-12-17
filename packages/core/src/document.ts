@@ -14,6 +14,7 @@ import {
   mergeStorybookRef,
   normalizeStorybookUrl,
   storybookIssues,
+  storybookSlots,
   storybookUrlIssue,
   type StorybookInput,
   type StorybookPatch,
@@ -651,7 +652,10 @@ export function treeIssues(nodes: readonly TreeInput[], path = 'nodes'): string[
       if (node.type !== 'frame') add(['A Storybook component must be a frame']);
       if (node.component) add(["A Storybook component can't also be a Weft main component"]);
       add(storybookIssues(node.storybook, true));
-      if (children.length) add(['A Storybook component cannot contain child layers yet']);
+      if (children.length && node.storybook.snapshot && storybookSlots(node.storybook).length === 0) {
+        add(['This Storybook component has no slots and cannot contain child layers']);
+      }
+      children.forEach((child, i) => visit(child, `${at}.children[${i}]`));
       return;
     }
     if (children.length && (node.type === 'text' || VOID_TAGS.has(tag))) {
@@ -1540,8 +1544,15 @@ export class GridDocument {
       if (oldParent !== parentId) {
         const curSlot = y.get('slot');
         if (typeof curSlot === 'string') {
-          const parentComp = parentId ? (this.nodes.get(parentId)?.get('instance') as string | undefined) : undefined;
-          if (!parentComp || !componentSlots(parentComp, this.scene()).includes(curSlot)) y.delete('slot');
+          const nextParent = parentId ? this.nodes.get(parentId) : undefined;
+          const parentComp = nextParent?.get('instance') as string | undefined;
+          const parentSb = nextParent?.get('storybook') as StorybookRef | undefined;
+          const validSlots = parentComp
+            ? componentSlots(parentComp, this.scene())
+            : parentSb
+              ? storybookSlots(parentSb)
+              : [];
+          if (!validSlots.includes(curSlot)) y.delete('slot');
         }
       }
     }, origin);
@@ -2190,7 +2201,10 @@ export class GridDocument {
     }
     const sb = parent.get('storybook') as StorybookRef | undefined;
     if (sb && typeof sb.storyId === 'string') {
-      throw new GridError(`"${parent.get('name')}" (${parentId}) is a Storybook component: edit its props (args) rather than adding child layers`);
+      const slots = storybookSlots(sb);
+      if (slots.length === 0) {
+        throw new GridError(`"${parent.get('name')}" (${parentId}) is a Storybook component with no slots: edit its props (args) rather than adding child layers`);
+      }
     }
     const compId = parent.get('instance');
     if (typeof compId === 'string') {
@@ -2201,20 +2215,35 @@ export class GridDocument {
     }
   }
 
-  /** Why a child targeting `slot` can't go into `parentId` (only checked when `parentId` is already an instance). */
+  /** Why a child targeting `slot` can't go into `parentId` (checked for instances and slotted Storybook components). */
   private childSlotIssues(parentId: string | null, slot: string): string[] {
     if (parentId === null) return [];
-    const compId = this.nodes.get(parentId)?.get('instance');
-    if (typeof compId !== 'string') return [];
-    const scene = this.scene();
-    const slots = componentSlots(compId, scene);
-    if (slots.includes(slot)) return [];
-    const compName = scene.node(compId)?.name ?? compId;
-    return [
-      slots.length
-        ? `"${compName}" has no slot "${slot}" (its slots: ${slots.join(', ')})`
-        : `"${compName}" has no slots: mark a container in it with bind: { "slot": "${slot}" } first`,
-    ];
+    const parent = this.nodes.get(parentId);
+    if (!parent) return [];
+    const compId = parent.get('instance');
+    if (typeof compId === 'string') {
+      const scene = this.scene();
+      const slots = componentSlots(compId, scene);
+      if (slots.includes(slot)) return [];
+      const compName = scene.node(compId)?.name ?? compId;
+      return [
+        slots.length
+          ? `"${compName}" has no slot "${slot}" (its slots: ${slots.join(', ')})`
+          : `"${compName}" has no slots: mark a container in it with bind: { "slot": "${slot}" } first`,
+      ];
+    }
+    const sb = parent.get('storybook') as StorybookRef | undefined;
+    if (sb && typeof sb.storyId === 'string') {
+      const slots = storybookSlots(sb);
+      if (slots.includes(slot)) return [];
+      const sbName = String(parent.get('name') ?? sb.title ?? sb.storyId);
+      return [
+        slots.length
+          ? `"${sbName}" has no slot "${slot}" (its slots: ${slots.join(', ')})`
+          : `"${sbName}" has no slots`,
+      ];
+    }
+    return [];
   }
 
   /**

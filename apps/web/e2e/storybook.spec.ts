@@ -104,3 +104,114 @@ test('Storybook: connect in Components tab, insert 1:1 components, edit props, a
   await iframeBtn.click();
   await expect(iframeBtn).toHaveText('Ship v2.0 (1)');
 });
+
+test('Storybook slots: drop real editable Weft layers into default & named slots and switch slots in Inspector', async ({ page }, info) => {
+  const docName = `sb-slots-${info.workerIndex}-${Date.now()}`;
+  await page.goto(`/?doc=${docName}`);
+  await expect(page.getByTestId('connection')).toHaveText('Live');
+  await page.waitForFunction(() => window.weft.scene.nodes.size > 0);
+
+  const boardId = await page.evaluate(() => {
+    const { doc, editor } = window.weft;
+    for (const a of doc.getChildren(null)) doc.deleteNodes([a.id]);
+    const board = doc.createNode({
+      type: 'frame',
+      tag: 'main',
+      name: 'Storybook Slots',
+      frame: { x: 0, y: 0, width: 460, height: 340, heightMode: 'hug' },
+      styles: {
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'flex-start',
+        gap: '16px',
+        padding: '28px',
+        backgroundColor: '#f1f5f9',
+        borderRadius: '16px',
+      },
+    });
+    editor.getState().setCamera({ x: 180, y: 120, zoom: 1 });
+    editor.getState().select([board]);
+    return board;
+  });
+
+  // Connect Storybook and insert Components/Card (which exposes `children` and `footer` slots).
+  await page.getByTestId('components-tab').click();
+  const sbPanel = page.getByTestId('storybook-browser');
+  await sbPanel.getByLabel('Storybook URL').fill(sb.url);
+  await sbPanel.getByRole('button', { name: /Connect|Sync/ }).click();
+  await expect(page.getByTestId('storybook-item-components-card--default')).toBeVisible();
+  await page.getByTestId('insert-storybook-components-card--default').click();
+  await page.waitForFunction(() => [...window.weft.scene.nodes.values()].some((n) => n.storybook?.storyId === 'components-card--default'));
+
+  // Inspector shows the detected Storybook slots.
+  const slotsBox = page.getByTestId('storybook-slots');
+  await expect(slotsBox).toContainText('⊞ children');
+  await expect(slotsBox).toContainText('⊞ footer');
+
+  // Add real Weft layers directly inside the Storybook Card (body + footer slots), including a nested Storybook Button in the footer!
+  const { cardId, bodyId, ctaId } = await page.evaluate(() => {
+    const { doc } = window.weft;
+    const card = [...window.weft.scene.nodes.values()].find((n) => n.storybook?.storyId === 'components-card--default')!;
+    const body = doc.createNode({
+      type: 'text',
+      tag: 'p',
+      parentId: card.id,
+      name: 'Summary copy',
+      text: 'This editable Weft paragraph is projected straight into the Storybook Card body slot.',
+      styles: { fontSize: '13px', lineHeight: '1.5', color: '#334155', margin: '0' },
+    });
+    const cta = doc.createNode({
+      type: 'text',
+      tag: 'button',
+      parentId: card.id,
+      name: 'Publish button',
+      text: 'Publish',
+      styles: {
+        padding: '7px 14px',
+        borderRadius: '8px',
+        backgroundColor: '#4f46e5',
+        color: '#ffffff',
+        fontSize: '12px',
+        fontWeight: '600',
+        border: 'none',
+      },
+    });
+    return { cardId: card.id, bodyId: body, ctaId: cta };
+  });
+
+  // Select the button child and move it from default `children` slot to `footer` via the Inspector Slot dropdown.
+  await page.evaluate((id) => window.weft.editor.getState().select([id]), ctaId);
+  const slotSelect = page.getByTestId('child-slot-select');
+  await expect(slotSelect).toBeVisible();
+  await slotSelect.selectOption('footer');
+
+  // Verify DOM slot attributes and real rendered geometry inside the Storybook card!
+  const artboard = page.locator(`[data-testid="artboard-${boardId}"]`);
+  const bodyEl = artboard.locator(`[data-gf-id="${bodyId}"]`);
+  const ctaEl = artboard.locator(`[data-gf-id="${ctaId}"]`);
+  await expect(bodyEl).toBeVisible();
+  await expect(ctaEl).toBeVisible();
+  await expect(ctaEl).toHaveAttribute('slot', 'footer');
+
+  const boxes = await page.evaluate(
+    ({ cardId, bodyId, ctaId }) => {
+      const cardEl = document.querySelector(`[data-testid^="artboard-"]`)!.shadowRoot!.querySelector(`[data-gf-id="${cardId}"]`)!;
+      const bodyNode = document.querySelector(`[data-testid^="artboard-"]`)!.shadowRoot!.querySelector(`[data-gf-id="${bodyId}"]`)!;
+      const ctaNode = document.querySelector(`[data-testid^="artboard-"]`)!.shadowRoot!.querySelector(`[data-gf-id="${ctaId}"]`)!;
+      return {
+        card: cardEl.getBoundingClientRect(),
+        body: bodyNode.getBoundingClientRect(),
+        cta: ctaNode.getBoundingClientRect(),
+      };
+    },
+    { cardId, bodyId, ctaId },
+  );
+  // Both slotted children sit inside the card, with the footer CTA positioned below the body text!
+  expect(boxes.body.height).toBeGreaterThan(10);
+  expect(boxes.cta.top).toBeGreaterThan(boxes.body.bottom);
+  expect(boxes.cta.bottom).toBeLessThanOrEqual(boxes.card.bottom + 2);
+
+  // Switch back to Layers tab so our screenshot shows the slotted hierarchy (`→ footer`) AND the Inspector Slot selector!
+  await page.getByRole('tab', { name: 'Layers' }).click();
+  await page.screenshot({ path: 'test-results/m5-storybook-slots.png' });
+});

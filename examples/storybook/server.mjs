@@ -89,6 +89,21 @@ const STORIES = {
       online: true,
     },
   },
+  'components-card--default': {
+    id: 'components-card--default',
+    title: 'Components/Card',
+    name: 'Default',
+    argTypes: {
+      heading: { control: 'text', description: 'Card title' },
+      subtitle: { control: 'text', description: 'Optional subtitle' },
+      elevated: { control: 'boolean' },
+    },
+    initialArgs: {
+      heading: 'Workspace summary',
+      subtitle: 'Drop Weft layers into the body or footer slots.',
+      elevated: true,
+    },
+  },
 };
 
 function parseArgs(raw) {
@@ -166,6 +181,27 @@ function renderStoryHtml(story, args) {
       <div style="font-size:13px;font-weight:700;color:${t.title};margin-bottom:4px">${esc(args.title)}</div>
       <div style="font-size:12px;line-height:1.45;color:${t.body}">${esc(args.body)}</div>
     </div>`;
+  }
+
+  if (story.title === 'Components/Card') {
+    return `<article style="
+      width: 360px; border-radius: 16px;
+      background: #ffffff; border: 1px solid #e2e8f0;
+      box-shadow: ${args.elevated ? '0 10px 28px rgba(15, 23, 42, 0.08)' : 'none'};
+      font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+      display: flex; flex-direction: column; overflow: hidden; box-sizing: border-box;
+    ">
+      <header style="padding: 16px 18px 12px; border-bottom: 1px solid #f1f5f9;">
+        <div style="font-size:15px;font-weight:700;color:#0f172a;line-height:1.25">${esc(args.heading)}</div>
+        ${args.subtitle ? `<div style="font-size:12px;color:#64748b;margin-top:4px;line-height:1.4">${esc(args.subtitle)}</div>` : ''}
+      </header>
+      <div data-weft-slot="children" style="padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; min-height: 48px;">
+        <p style="margin:0;font-size:13px;color:#475569;line-height:1.5">Default card body content. Add Weft child layers to replace this slot.</p>
+      </div>
+      <footer data-weft-slot="footer" style="padding: 12px 18px; background: #f8fafc; border-top: 1px solid #f1f5f9; display: flex; align-items: center; justify-content: flex-end; gap: 8px;">
+        <span style="font-size:12px;color:#64748b">Default footer</span>
+      </footer>
+    </article>`;
   }
 
   // Components/ProfileCard

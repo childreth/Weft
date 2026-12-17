@@ -1,4 +1,4 @@
-import { createElement, useEffect, useLayoutEffect, useRef, type CSSProperties } from 'react';
+import { createElement, useEffect, useLayoutEffect, useRef, type CSSProperties, type ReactNode } from 'react';
 import {
   encodeStorybookArgs,
   mergeStorybookGlobalCss,
@@ -49,7 +49,8 @@ const SHADOW_FILL_CSS = [
   '.weft-sb-root > * > input, .weft-sb-root > * > button, .weft-sb-root > * > select, .weft-sb-root > * > textarea { width: 100% !important; max-width: 100% !important; }',
 ].join('\n');
 
-const SHADOW_EDIT_GUARD_CSS = '.weft-sb-root { pointer-events: none !important; user-select: none !important; }';
+const SHADOW_EDIT_GUARD_CSS =
+  '.weft-sb-root { pointer-events: none !important; user-select: none !important; }\n::slotted(*) { pointer-events: auto !important; }';
 
 /** Sets sanitized HTML while hydrating nested `<template shadowrootmode="open">` (for Web Components like Carbon/Shoelace). */
 function setDeclarativeHtml(container: HTMLElement, html: string): void {
@@ -85,6 +86,7 @@ function StorybookShadowHost({
   fillWidth,
   interacting,
   hasExplicitHeight,
+  children,
 }: {
   html: string;
   css: string;
@@ -92,6 +94,7 @@ function StorybookShadowHost({
   fillWidth: boolean;
   interacting: boolean;
   hasExplicitHeight: boolean;
+  children?: ReactNode;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const lastHtmlRef = useRef<string | null>(null);
@@ -137,7 +140,9 @@ function StorybookShadowHost({
         width: '100%',
         height: hasExplicitHeight ? '100%' : 'auto',
       }}
-    />
+    >
+      {children}
+    </div>
   );
 }
 
@@ -149,7 +154,17 @@ function StorybookShadowHost({
  *   `/storybook/embed/<base>/iframe.html` viewport for JS-stateful widgets (menus, dialogs, state).
  * - Fallback when only PNG snapshot is available: crisp 2× cached transparent PNG.
  */
-export function StorybookView({ node, props }: { node: SceneNode; props: Record<string, unknown> }) {
+export function StorybookView({
+  node,
+  props,
+  hasSlottedChildren = false,
+  children,
+}: {
+  node: SceneNode;
+  props: Record<string, unknown>;
+  hasSlottedChildren?: boolean;
+  children?: ReactNode;
+}) {
   const sb = node.storybook!;
   const storybookUrl = useStorybookUrl();
   const artboardId = artboardIdOf(node);
@@ -178,7 +193,8 @@ export function StorybookView({ node, props }: { node: SceneNode; props: Record<
   };
 
   // Live JS iframe when explicitly opted in (`sb.live`) or for legacy PNG-only snapshots without Shadow DOM.
-  if (interacting && storybookUrl && (sb.live || !hasShadow)) {
+  // When slotted Weft children are present, stay in Shadow DOM so the real Weft layers remain projected inside the slots.
+  if (interacting && storybookUrl && !hasSlottedChildren && (sb.live || !hasShadow)) {
     const encodedBase = toBase64Url(normalizeStorybookUrl(storybookUrl));
     const qs = new URLSearchParams({ id: sb.storyId, viewMode: 'story', weft_bleed: String(INTERACT_BLEED) });
     if (fillWidth) qs.set('weft_fill', '1');
@@ -223,7 +239,9 @@ export function StorybookView({ node, props }: { node: SceneNode; props: Record<
         fillWidth={fillWidth}
         interacting={interacting}
         hasExplicitHeight={hasExplicitHeight}
-      />,
+      >
+        {children}
+      </StorybookShadowHost>,
     );
   }
 

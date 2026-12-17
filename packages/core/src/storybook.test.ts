@@ -136,4 +136,62 @@ describe('storybook components in core', () => {
     doc.updateNode(id, { storybook: { live: false } });
     expect(doc.getNode(id)!.storybook!.live).toBeUndefined();
   });
+
+  it('supports default and named slots on Storybook components across create, move, duplicate, snapshot, and HTML export', () => {
+    const doc = new GridDocument();
+    const board = doc.createNode({ type: 'frame', name: 'Page', frame: { x: 0, y: 0, width: 640, height: 480 } });
+    const cardId = doc.createNode({
+      type: 'frame',
+      name: 'Card / Default',
+      parentId: board,
+      storybook: {
+        storyId: 'components-card--default',
+        title: 'Components/Card',
+        args: { heading: 'Billing' },
+        snapshot: {
+          src: `asset:${SAMPLE_HASH}.png`,
+          width: 360,
+          height: 180,
+          html: '<article class="card"><h3>Billing</h3><div class="body"><slot>Fallback body</slot></div><div class="footer"><slot name="footer">Fallback footer</slot></div></article>',
+          css: '.card { border: 1px solid #ddd; padding: 16px; }',
+          slots: ['children', 'footer'],
+        },
+      },
+    });
+
+    // Adding children to default and named slots works; unknown slot names are rejected.
+    const bodyText = doc.createNode({ type: 'text', parentId: cardId, name: 'Body', text: 'Custom slotted copy' });
+    const actionBtn = doc.createNode({ type: 'text', tag: 'button', parentId: cardId, name: 'Save', text: 'Save', slot: 'footer' });
+    expect(doc.getNode(actionBtn)!.slot).toBe('footer');
+    expect(() => doc.createNode({ type: 'text', parentId: cardId, text: 'Bad', slot: 'sidebar' })).toThrow(/has no slot "sidebar"/);
+
+    // Export projects default-slot children with no slot attr and named-slot children with slot="footer" in light DOM.
+    const exported = exportArtboardHTML(doc, board);
+    expect(exported).toContain('<slot>Fallback body</slot>');
+    expect(exported).toContain('<slot name="footer">Fallback footer</slot>');
+    expect(exported).toContain(`data-gf-id="${bodyText}"`);
+    expect(exported).not.toContain(`data-gf-id="${bodyText}" slot=`);
+    expect(exported).toContain(`data-gf-id="${actionBtn}" slot="footer"`);
+
+    // Moving a slotted child out of the Storybook card clears its stale slot target.
+    doc.moveNode(actionBtn, board);
+    expect(doc.getNode(actionBtn)!.slot).toBeUndefined();
+    doc.moveNode(actionBtn, cardId);
+    doc.updateNode(actionBtn, { slot: 'footer' });
+    expect(doc.getNode(actionBtn)!.slot).toBe('footer');
+
+    // Duplicate and snapshot round-trip keep slots and slotted children.
+    const copyId = doc.duplicateNode(cardId);
+    const copyKids = doc.getChildren(copyId);
+    expect(copyKids.map((k) => [k.text, k.slot])).toEqual([
+      ['Custom slotted copy', undefined],
+      ['Save', 'footer'],
+    ]);
+
+    const snap = doc.toSnapshot();
+    const restored = new GridDocument();
+    restored.loadSnapshot(snap);
+    expect(restored.getNode(cardId)!.storybook!.snapshot!.slots).toEqual(['children', 'footer']);
+    expect(restored.getChildren(cardId).map((k) => k.slot)).toEqual([undefined, 'footer']);
+  });
 });

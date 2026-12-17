@@ -28,6 +28,24 @@ async function startFakeStorybook(): Promise<{ url: string; close: () => Promise
               name: 'Info',
               type: 'story',
             },
+            'components-card--default': {
+              id: 'components-card--default',
+              title: 'Components/Card',
+              name: 'Default',
+              type: 'story',
+            },
+            'components-wctile--default': {
+              id: 'components-wctile--default',
+              title: 'Components/WcTile',
+              name: 'Default',
+              type: 'story',
+            },
+            'components-shadcncard--default': {
+              id: 'components-shadcncard--default',
+              title: 'Components/ShadcnCard',
+              name: 'Default',
+              type: 'story',
+            },
             'components-button--docs': {
               id: 'components-button--docs',
               title: 'Components/Button',
@@ -56,6 +74,47 @@ async function startFakeStorybook(): Promise<{ url: string; close: () => Promise
       const bg = variant === 'danger' ? '#dc2626' : variant === 'ghost' ? 'transparent' : '#4f46e5';
       const color = variant === 'ghost' ? '#1e293b' : '#ffffff';
       const border = variant === 'ghost' ? '1px solid #cbd5e1' : 'none';
+      if (id === 'components-card--default') {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        return void res.end(`<!doctype html>
+<html><head><title>Storybook</title></head><body style="margin:0;background:transparent">
+<div id="storybook-root">
+  <article style="width:320px;border:1px solid #cbd5e1;border-radius:12px;background:#fff;padding:14px;display:flex;flex-direction:column;gap:10px">
+    <h3 style="margin:0;font:700 15px/1.2 sans-serif">Card Heading</h3>
+    <div data-weft-slot="children" style="display:flex;flex-direction:column;gap:6px"><p style="margin:0">Fallback body</p></div>
+    <footer data-weft-slot="footer" style="display:flex;justify-content:flex-end;gap:8px"><span>Fallback footer</span></footer>
+  </article>
+</div>
+</body></html>`);
+      }
+      if (id === 'components-wctile--default') {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        return void res.end(`<!doctype html>
+<html><head><title>Storybook</title></head><body style="margin:0;background:transparent">
+<div id="storybook-root"><wc-tile><p>Default tile body</p><span slot="tile-actions">Default action</span></wc-tile></div>
+<script>
+customElements.define('wc-tile', class extends HTMLElement {
+  connectedCallback() {
+    const sr = this.attachShadow({ mode: 'open' });
+    sr.innerHTML = '<div style="padding:12px;border:1px solid #94a3b8;border-radius:8px"><div class="body"><slot></slot></div><div class="actions"><slot name="tile-actions"></slot></div></div>';
+  }
+});
+</script>
+</body></html>`);
+      }
+      if (id === 'components-shadcncard--default') {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        return void res.end(`<!doctype html>
+<html><head><title>Storybook</title></head><body style="margin:0;background:transparent">
+<div id="storybook-root">
+  <div data-slot="card" style="width:300px;border:1px solid #e2e8f0;border-radius:12px;padding:12px">
+    <div data-slot="card-header">Header fallback</div>
+    <div data-slot="card-content">Body fallback</div>
+    <div data-slot="card-footer">Footer fallback</div>
+  </div>
+</div>
+</body></html>`);
+      }
       if (id === 'components-wctag--default') {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
         return void res.end(`<!doctype html>
@@ -134,7 +193,13 @@ describe('Storybook bridge and MCP tools', () => {
     const idxRes = await fetch(`${server.httpUrl}/storybook/index?url=${encodeURIComponent(sb.url)}`);
     expect(idxRes.status).toBe(200);
     const idx = (await idxRes.json()) as { stories: Array<{ id: string }> };
-    expect(idx.stories.map((s) => s.id)).toEqual(['components-badge--info', 'components-button--primary']);
+    expect(idx.stories.map((s) => s.id)).toEqual([
+      'components-badge--info',
+      'components-button--primary',
+      'components-card--default',
+      'components-shadcncard--default',
+      'components-wctile--default',
+    ]);
 
     // 2. MCP storybook_components connects, lists, and inspects argTypes.
     const listed = (await client.callTool({
@@ -356,4 +421,97 @@ describe('Storybook bridge and MCP tools', () => {
     expect(flowJson.passed).toBe(false);
     expect(flowJson.failedAt).toContain('is inert while modal dialog #m-dlg is open');
   }, 20_000);
+
+  it('extracts Storybook slots (data-weft-slot, Web Component <slot>, shadcn data-slot) and renders slotted children via MCP', async () => {
+    // 1. Explicit data-weft-slot ("children" + "footer")
+    const inspected = (await client.callTool({
+      name: 'storybook_components',
+      arguments: { doc: 'sb', storyId: 'components-card--default' },
+    })) as { content: Array<{ text: string }> };
+    const cardMeta = JSON.parse(inspected.content[0]!.text) as { story: { slots?: string[] } };
+    expect(cardMeta.story.slots).toEqual(['children', 'footer']);
+
+    // 2. Web Component container Shadow DOM <slot> + named <slot name="tile-actions"> (normalized to tileActions + slot="tile-actions" forwarding!)
+    const wcRes = await fetch(`${server.httpUrl}/storybook/render`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url: sb.url, storyId: 'components-wctile--default', args: {} }),
+    });
+    const wcData = (await wcRes.json()) as { snapshot: { slots?: string[]; html?: string } };
+    expect(wcData.snapshot.slots).toEqual(['children', 'tileActions']);
+    expect(wcData.snapshot.html).toContain('<slot><p>Default tile body</p></slot>');
+    expect(wcData.snapshot.html).toContain('<slot name="tileActions" slot="tile-actions"><span slot="tile-actions">Default action</span></slot>');
+
+    // 3. Shadcn data-slot auto-detection (header, children, footer)
+    const shadcnRes = await fetch(`${server.httpUrl}/storybook/render`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url: sb.url, storyId: 'components-shadcncard--default', args: {} }),
+    });
+    const shadcnData = (await shadcnRes.json()) as { snapshot: { slots?: string[]; html?: string } };
+    expect(shadcnData.snapshot.slots).toEqual(['header', 'children', 'footer']);
+    expect(shadcnData.snapshot.html).toContain('<slot name="header">Header fallback</slot>');
+    expect(shadcnData.snapshot.html).toContain('<slot>Body fallback</slot>');
+    expect(shadcnData.snapshot.html).toContain('<slot name="footer">Footer fallback</slot>');
+
+    // 4. Create a slotted Storybook Card with children in BOTH slots in a single create_nodes call + verify export & screenshot!
+    const created = (await client.callTool({
+      name: 'create_nodes',
+      arguments: {
+        doc: 'sb',
+        nodes: [
+          {
+            type: 'frame',
+            name: 'Slotted Board',
+            frame: { x: 1200, y: 0, width: 420, height: 320, heightMode: 'hug' },
+            styles: { padding: '20px', backgroundColor: '#f8fafc' },
+            children: [
+              {
+                type: 'frame',
+                name: 'Card',
+                storybook: { storyId: 'components-card--default', title: 'Components/Card', args: {} },
+                children: [
+                  { type: 'text', tag: 'p', name: 'Body', text: 'Real Weft layer inside body slot' },
+                  { type: 'text', tag: 'button', name: 'CTA', text: 'Upgrade now', slot: 'footer' },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    })) as { isError?: boolean; content: Array<{ text: string }> };
+    expect(created.isError).not.toBe(true);
+    const { created: [boardCreated] } = JSON.parse(created.content[0]!.text) as { created: Array<{ id: string }> };
+
+    // get_canvas reports the Storybook slots alongside the real children.
+    const canvas = (await client.callTool({
+      name: 'get_canvas',
+      arguments: { doc: 'sb', rootId: boardCreated!.id },
+    })) as { content: Array<{ text: string }> };
+    const canvasJson = JSON.parse(canvas.content[0]!.text) as {
+      nodes: Array<{ children: Array<{ storybook: { slots: string[] }; children: Array<{ text?: string; slot?: string }> }> }>;
+    };
+    expect(canvasJson.nodes[0]!.children[0]!.storybook.slots).toEqual(['children', 'footer']);
+    expect(canvasJson.nodes[0]!.children[0]!.children.map((c) => [c.text, c.slot])).toEqual([
+      ['Real Weft layer inside body slot', undefined],
+      ['Upgrade now', 'footer'],
+    ]);
+
+    // export_html projects the slotted children in light DOM right after the Declarative Shadow DOM template.
+    const exported = (await client.callTool({
+      name: 'export_html',
+      arguments: { doc: 'sb', id: boardCreated!.id },
+    })) as { content: Array<{ text: string }> };
+    const html = exported.content[0]!.text;
+    expect(html).toContain('Real Weft layer inside body slot');
+    expect(html).toContain('slot="footer"');
+    expect(html).toContain('Upgrade now');
+
+    // get_screenshot renders the projected children inside the Storybook card cleanly.
+    const shot = (await client.callTool({
+      name: 'get_screenshot',
+      arguments: { doc: 'sb', id: boardCreated!.id },
+    })) as { content: Array<{ type: string; data?: string }> };
+    expect(shot.content.some((c) => c.type === 'image' && (c.data?.length ?? 0) > 1000)).toBe(true);
+  }, 30_000);
 });
