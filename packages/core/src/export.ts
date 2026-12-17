@@ -2,11 +2,11 @@ import { compileBreakpointCSS, compileStateCSS, GridError, type GridDocument } f
 import { TILT_CSS, TILT_EXPORT_SCRIPT } from './behaviors';
 import { ARTBOARD_RESET_CSS } from './defaults';
 import { VOID_TAGS, type SceneTree } from './schema';
-import { flattenTree } from './components';
+import { defaultSlotName, flattenTree } from './components';
 import { compileTokensCSS, type TokenSet } from './tokens';
 import { googleFontsCSSUrl } from './fonts';
 import { assetName, loadableSrc } from './assets';
-import { mergeStorybookGlobalCss, sanitizeStorybookCss, sanitizeStorybookHtml } from './storybook';
+import { mergeStorybookGlobalCss, sanitizeStorybookCss, sanitizeStorybookHtml, storybookSlots } from './storybook';
 
 /**
  * Standalone HTML for one artboard: the same tokens, reset, inline styles and
@@ -34,7 +34,7 @@ function styleAttr(node: SceneTree, isRoot: boolean): string {
 
 type AssetUrl = (name: string) => string | undefined;
 
-function renderNode(node: SceneTree, isRoot: boolean, assetUrl: AssetUrl): string {
+function renderNode(node: SceneTree, isRoot: boolean, assetUrl: AssetUrl, slotAttr?: string): string {
   const attributes: Record<string, string> = { ...node.attributes };
   if (attributes.src !== undefined) {
     // Asset refs become the caller's URLs; sources nothing may load (old remote URLs) are dropped.
@@ -47,9 +47,10 @@ function renderNode(node: SceneTree, isRoot: boolean, assetUrl: AssetUrl): strin
     .map(([name, value]) => ` ${name}="${escapeAttr(value)}"`)
     .join('');
   const theme = node.theme ? ` data-theme="${escapeAttr(node.theme)}"` : '';
+  const slotPart = slotAttr ? ` slot="${escapeAttr(slotAttr)}"` : '';
   // A layer drawn for an instance has no id of its own; its override rules find it by the component layer it comes from.
   const mark = node.source !== undefined ? `data-gf-src="${escapeAttr(node.source)}"` : `data-gf-id="${escapeAttr(node.id)}"`;
-  const open = `<${node.tag} ${mark}${theme}${attrs}${styleAttr(node, isRoot)}>`;
+  const open = `<${node.tag} ${mark}${slotPart}${theme}${attrs}${styleAttr(node, isRoot)}>`;
   if (VOID_TAGS.has(node.tag)) return open;
   if (node.storybook) {
     const snap = node.storybook.snapshot;
@@ -67,7 +68,19 @@ function renderNode(node: SceneTree, isRoot: boolean, assetUrl: AssetUrl): strin
         : '';
       const cleanCss = sanitizeStorybookCss(snap.css) + fillCss;
       const cleanHtml = sanitizeStorybookHtml(snap.html);
-      return `${open}<template shadowrootmode="open"><style>${cleanCss}</style><div class="weft-sb-root">${cleanHtml}</div></template></${node.tag}>`;
+      const slots = storybookSlots(node.storybook);
+      const defaultSlot = defaultSlotName(slots);
+      const slotted =
+        slots.length > 0
+          ? node.children
+              .map((c) => {
+                const target = c.slot && slots.includes(c.slot) ? c.slot : defaultSlot;
+                const childSlotAttr = target && target !== 'children' ? target : undefined;
+                return renderNode(c, false, assetUrl, childSlotAttr);
+              })
+              .join('')
+          : '';
+      return `${open}<template shadowrootmode="open"><style>${cleanCss}</style><div class="weft-sb-root">${cleanHtml}</div></template>${slotted}</${node.tag}>`;
     }
     if (snap && snapUrl) {
       const imgW = `${snap.width}px`;

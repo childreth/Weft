@@ -320,6 +320,7 @@ const compactStorybook = (sb: NonNullable<SceneTree['storybook']>) => ({
   ...(sb.title ? { title: sb.title } : {}),
   args: sb.args,
   ...(sb.live ? { live: true } : {}),
+  ...(sb.snapshot?.slots?.length ? { slots: sb.snapshot.slots } : {}),
   ...(sb.snapshot ? { snapshot: { src: sb.snapshot.src, width: sb.snapshot.width, height: sb.snapshot.height } } : {}),
 });
 
@@ -1155,7 +1156,7 @@ export function createMcpServer(
                 .describe(
                   'Inside a component: {"text": "buttonLabel"} exposes text as a prop; {"styles": {"height": "barHeight"}} exposes a style; {"attributes": {"aria-current": "current"}} an attribute; {"slot": "children"} marks a container frame as a slot instances can fill. Prop names are camelCase; null removes a binding, or all of them',
                 ),
-              slot: z.string().nullable().optional().describe('On a direct child of an instance: which named slot it fills; null resets to the default slot'),
+              slot: z.string().nullable().optional().describe('On a direct child of an instance or slotted Storybook component: which named slot it fills; null resets to the default slot'),
               props: z
                 .record(z.string(), z.string().nullable())
                 .optional()
@@ -1998,6 +1999,7 @@ export function createMcpServer(
               name: entry?.name ?? 'Default',
               argTypes: rendered.argTypes,
               initialArgs: rendered.initialArgs,
+              ...(rendered.snapshot.slots?.length ? { slots: rendered.snapshot.slots } : {}),
               snapshot: { src: rendered.snapshot.src, width: rendered.snapshot.width, height: rendered.snapshot.height },
             },
             example: {

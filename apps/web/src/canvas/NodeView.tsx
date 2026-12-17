@@ -1,5 +1,5 @@
 import { createElement, memo, useLayoutEffect, useMemo, useRef, type CSSProperties, type ReactElement } from 'react';
-import { VOID_TAGS, instanceTree, type SceneLookup, type SceneNode, type SceneTree } from '@weft/core';
+import { VOID_TAGS, defaultSlotName, instanceTree, storybookSlots, type SceneLookup, type SceneNode, type SceneTree } from '@weft/core';
 import { displaySrc } from '../editor/assets';
 import { doc, history, run, scene, useChildren, useComponentVersion, useNode, useSlotVersion } from '../editor/editor';
 import { useEditor, type EditingProp } from '../editor/store';
@@ -251,7 +251,28 @@ function InstanceView({ node, childIds, props }: { node: SceneNode; childIds: re
   return createElement(tree.tag, own, tree.children.map((child) => drawnLayer(child, editingProp)));
 }
 
-export const NodeView = memo(function NodeView({ id, isRoot = false }: { id: string; isRoot?: boolean }) {
+/** Projects real editable `<NodeView>` children into a Storybook component's Shadow DOM `<slot>`s. */
+function SlottedStorybookView({ node, childIds, props }: { node: SceneNode; childIds: readonly string[]; props: Record<string, unknown> }) {
+  useSlotVersion(node.id);
+  const slots = storybookSlots(node.storybook);
+  const defaultSlot = defaultSlotName(slots);
+  const slotted =
+    slots.length > 0 && childIds.length > 0
+      ? childIds.map((childId) => {
+          const child = scene.nodes.get(childId);
+          const target = child?.slot && slots.includes(child.slot) ? child.slot : defaultSlot;
+          const slotAttr = target && target !== 'children' ? target : undefined;
+          return <NodeView key={childId} id={childId} slotAttr={slotAttr} />;
+        })
+      : undefined;
+  return (
+    <StorybookView node={node} props={props} hasSlottedChildren={Boolean(slotted?.length)}>
+      {slotted}
+    </StorybookView>
+  );
+}
+
+export const NodeView = memo(function NodeView({ id, isRoot = false, slotAttr }: { id: string; isRoot?: boolean; slotAttr?: string }) {
   const node = useNode(id);
   const childIds = useChildren(id);
   const editing = useEditor((s) => s.editingTextId === id);
@@ -264,6 +285,7 @@ export const NodeView = memo(function NodeView({ id, isRoot = false }: { id: str
   const props: Record<string, unknown> = {
     ...reactAttributes(node.attributes),
     'data-gf-id': id,
+    ...(slotAttr && { slot: slotAttr }),
     ...(node.theme && { 'data-theme': node.theme }),
     ...(preview && { 'data-gf-preview': preview }),
     ref: registerRef(id),
@@ -277,7 +299,7 @@ export const NodeView = memo(function NodeView({ id, isRoot = false }: { id: str
   // The canvas handles drags itself; a dragged image would start the browser's own.
   if (node.tag === 'img') props.draggable = false;
   if (node.instance) return <InstanceView node={node} childIds={childIds} props={props} />;
-  if (node.storybook) return <StorybookView node={node} props={props} />;
+  if (node.storybook) return <SlottedStorybookView node={node} childIds={childIds} props={props} />;
 
   if (node.type === 'text') {
     // A textarea's text is its starting value; it's edited in the Inspector.

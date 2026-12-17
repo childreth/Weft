@@ -5,6 +5,7 @@ import {
   componentPropSpecs,
   componentSlots,
   enclosingComponent,
+  storybookSlots,
   type SceneLookup,
   type SceneNode,
 } from '@weft/core';
@@ -29,9 +30,10 @@ function hasDescendantComponent(id: string): boolean {
   return false;
 }
 
-/** True when `node` can hold child layers (a non-void frame, not a Storybook component, or an instance whose component declares at least one slot). */
+/** True when `node` can hold child layers (a non-void frame, a slotted Storybook component, or an instance whose component declares at least one slot). */
 export function canHoldChildren(node: SceneNode | undefined): boolean {
-  if (!node || node.type !== 'frame' || VOID_TAGS.has(node.tag) || node.storybook) return false;
+  if (!node || node.type !== 'frame' || VOID_TAGS.has(node.tag)) return false;
+  if (node.storybook) return storybookSlots(node.storybook).length > 0;
   if (!node.instance) return true;
   return componentSlots(node.instance.component, sceneLookup).length > 0;
 }

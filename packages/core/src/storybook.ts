@@ -1,4 +1,5 @@
 import { imageSrcIssue } from './assets';
+import { PROP_NAME } from './components';
 
 /**
  * Storybook components as first-class Weft layers.
@@ -24,6 +25,8 @@ export interface StorybookSnapshot {
   css?: string;
   /** Document-level CSS (`@import`, `@font-face`, `@property`) hoisted once into the outer document. */
   globalCss?: string;
+  /** Named content slots exposed by this Storybook component (e.g. `['children']` or `['children', 'footer']`). */
+  slots?: string[];
 }
 
 export interface StorybookRef {
@@ -86,8 +89,16 @@ const STORY_ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,200}$/;
 const ARG_KEY = /^[a-zA-Z_$][a-zA-Z0-9_$.-]{0,80}$/;
 const MAX_ARGS = 64;
 const MAX_ARG_STRING = 2000;
+const MAX_SLOTS = 16;
 export const MAX_SNAPSHOT_HTML_CHARS = 100_000;
 export const MAX_SNAPSHOT_CSS_CHARS = 150_000;
+
+/** Named slots exposed by a Storybook layer's latest snapshot (empty when the component has no slots). */
+export function storybookSlots(sb: StorybookRef | StorybookInput | undefined): string[] {
+  const raw = sb?.snapshot?.slots;
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+  return raw.filter((s): s is string => typeof s === 'string' && PROP_NAME.test(s));
+}
 
 /** Strips active scripts, embedded frames, inline `on*` handlers, and `javascript:` URLs from snapshot HTML. */
 export function sanitizeStorybookHtml(raw: string): string {
@@ -180,6 +191,17 @@ function snapshotIssues(snapshot: unknown): string[] {
   if (s.globalCss !== undefined && (typeof s.globalCss !== 'string' || s.globalCss.length > MAX_SNAPSHOT_CSS_CHARS)) {
     issues.push(`storybook.snapshot.globalCss must be a string (≤ ${MAX_SNAPSHOT_CSS_CHARS} chars)`);
   }
+  if (s.slots !== undefined) {
+    if (!Array.isArray(s.slots) || s.slots.length > MAX_SLOTS) {
+      issues.push(`storybook.snapshot.slots must be an array of at most ${MAX_SLOTS} slot names`);
+    } else {
+      for (const slot of s.slots) {
+        if (typeof slot !== 'string' || !PROP_NAME.test(slot)) {
+          issues.push(`Invalid storybook slot name "${String(slot)}" (must be camelCase, e.g. "children", "footer")`);
+        }
+      }
+    }
+  }
   return issues;
 }
 
@@ -187,12 +209,16 @@ function cleanSnapshot(s: StorybookSnapshot): StorybookSnapshot {
   const html = typeof s.html === 'string' && s.html.trim() ? sanitizeStorybookHtml(s.html) : undefined;
   const css = typeof s.css === 'string' && s.css.trim() ? sanitizeStorybookCss(s.css) : undefined;
   const globalCss = typeof s.globalCss === 'string' && s.globalCss.trim() ? sanitizeStorybookCss(s.globalCss) : undefined;
+  const slots = Array.isArray(s.slots)
+    ? [...new Set(s.slots.filter((name): name is string => typeof name === 'string' && PROP_NAME.test(name)))].slice(0, MAX_SLOTS)
+    : [];
   return {
     src: s.src,
     width: Math.round(s.width),
     height: Math.round(s.height),
     ...(html && css ? { html, css } : {}),
     ...(html && css && globalCss ? { globalCss } : {}),
+    ...(html && css && slots.length > 0 ? { slots } : {}),
   };
 }
 
