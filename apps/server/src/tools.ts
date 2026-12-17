@@ -24,6 +24,7 @@ import {
   stateIssues,
   defaultTokens,
   exportArtboardHTML,
+  exportReactCode,
   fontSlug,
   ICON_FONTS,
   ICON_STYLES,
@@ -1815,6 +1816,40 @@ export function createMcpServer(
         if (!targetId) return fail('This document has no artboards');
         agent.look([targetId], `Exporting ${nameOf(room, targetId)}`);
         return { content: [{ type: 'text', text: exportArtboardHTML(room.doc, targetId) }] };
+      } catch (err) {
+        if (err instanceof GridError) return fail(err.message);
+        throw err;
+      }
+    },
+  );
+
+  server.registerTool(
+    'export_code',
+    {
+      title: 'Export an artboard, component, or frame as React/TSX + CSS Modules',
+      description:
+        'Exports any artboard, Weft component, or frame as typed React/TypeScript (.tsx) components + semantic CSS Modules (.module.css) + tokens.css. Weft components export with typed props and slots; instances render as real <Component /> calls; Storybook layers export as real component imports and JSX tags with their args and slots.',
+      inputSchema: {
+        doc: docParam,
+        id: z.string().optional().describe('Artboard, component, or frame id to export; defaults to the first artboard'),
+        componentName: z.string().optional().describe('Override the exported PascalCase root component name'),
+        storybookImports: z
+          .record(z.string(), z.string())
+          .optional()
+          .describe('Optional map of Storybook title (e.g. "Components/Button") or storyId to import path (e.g. "@/components/ui/button")'),
+        includeTokens: z.boolean().optional().describe('Include tokens.css with CSS variables and theme overrides (default true)'),
+        model: modelParam,
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ doc, id, componentName, storybookImports, includeTokens, model }) => {
+      try {
+        const { room, agent } = open(doc, model);
+        const targetId = id ?? room.doc.getChildren(null)[0]?.id;
+        if (!targetId) return fail('This document has no artboards');
+        agent.look([targetId], `Exporting React code for ${nameOf(room, targetId)}`);
+        const result = exportReactCode(room.doc, targetId, { componentName, storybookImports, includeTokens });
+        return ok(result);
       } catch (err) {
         if (err instanceof GridError) return fail(err.message);
         throw err;

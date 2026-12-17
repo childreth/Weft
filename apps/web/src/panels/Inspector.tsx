@@ -43,6 +43,7 @@ import { StorybookPropsSection } from './StorybookInspector';
 import { CommitInput, Row, Section } from './controls';
 import { DocumentType, textRoleLabel } from './DocumentType';
 import { DocumentTokens } from './DocumentTokens';
+import { ExportCodeModal } from './ExportCodeModal';
 import { DocumentFonts, FontPicker, fontForValue, fontVar } from './FontPicker';
 import { StylePicker, styleLabel } from './StylePicker';
 import { TokenPicker, tokenOptions } from './TokenPicker';
@@ -179,6 +180,7 @@ function TextStyleRow({ id, styles }: { id: string; styles: StyleMap }) {
 function NodeInspector({ id }: { id: string }) {
   const node = useNode(id);
   const component = useNode(node?.instance?.component ?? '');
+  const [exportReactId, setExportReactId] = useState<string | null>(null);
   if (!node) return null;
 
   const compOwner = !node.instance ? enclosingComponentOf(id) : null;
@@ -320,7 +322,17 @@ function NodeInspector({ id }: { id: string }) {
             >
               Export HTML
             </button>
+            <button
+              type="button"
+              className="gf-input gf-preset"
+              data-testid="export-react-btn"
+              title="Export this artboard and its components as React/TSX + CSS Modules"
+              onClick={() => setExportReactId(id)}
+            >
+              Export React
+            </button>
           </div>
+          {exportReactId && <ExportCodeModal nodeId={exportReactId} onClose={() => setExportReactId(null)} />}
         </Section>
       )}
 

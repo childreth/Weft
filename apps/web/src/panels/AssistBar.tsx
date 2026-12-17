@@ -39,6 +39,7 @@ const TOOL_LABELS: Record<string, string> = {
   select_nodes: 'Selected the result',
   read_skill: 'Read the design guide',
   get_screenshot: 'Took a screenshot',
+  export_code: 'Exported React code',
   storybook_components: 'Browsed Storybook',
 };
 
