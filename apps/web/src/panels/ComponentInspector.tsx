@@ -24,6 +24,7 @@ import { doc, run, scene, useComponentVersion, useNode } from '../editor/editor'
 import { useDocFonts } from '../editor/fonts';
 import { useEditor } from '../editor/store';
 import { CommitInput, Row, Section } from './controls';
+import { ExportCodeModal } from './ExportCodeModal';
 import { FontPicker, fontForValue, fontVar } from './FontPicker';
 import { StylePicker, styleLabel } from './StylePicker';
 import { TokenPicker } from './TokenPicker';
@@ -45,6 +46,7 @@ export function MainComponentSection({ node }: { node: SceneNode }) {
   const slots = useMemo(() => componentSlots(node.id, sceneLookup), [node.id, version]);
   const instances = instanceCountOf(node.id);
   const entries = Object.entries(specs);
+  const [exportOpen, setExportOpen] = useState(false);
 
   return (
     <Section title="Component" testId="component-section">
@@ -64,6 +66,15 @@ export function MainComponentSection({ node }: { node: SceneNode }) {
         <button
           type="button"
           className="gf-input gf-preset"
+          data-testid="export-component-react-btn"
+          title="Export this component as typed React/TSX + CSS Modules"
+          onClick={() => setExportOpen(true)}
+        >
+          Export React
+        </button>
+        <button
+          type="button"
+          className="gf-input gf-preset"
           data-testid="remove-component-btn"
           disabled={instances > 0}
           title={
@@ -76,6 +87,7 @@ export function MainComponentSection({ node }: { node: SceneNode }) {
           Remove
         </button>
       </div>
+      {exportOpen && <ExportCodeModal nodeId={node.id} onClose={() => setExportOpen(false)} />}
       {(entries.length > 0 || slots.length > 0) && (
         <div className="gf-prop-summary" data-testid="component-prop-summary">
           {slots.map((slot) => (

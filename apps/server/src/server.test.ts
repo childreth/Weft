@@ -56,7 +56,7 @@ describe('MCP tools', () => {
     expect(tools.map((t) => t.name).sort()).toEqual(
       [
         'align_nodes', 'create_nodes', 'delete_nodes', 'distribute_nodes', 'duplicate_node', 'get_canvas', 'get_layout', 'get_screenshot',
-        'get_selection', 'list_tokens', 'move_node', 'read_skill', 'select_nodes', 'undo_agent_change', 'update_nodes', 'export_html', 'import_file',
+        'get_selection', 'list_tokens', 'move_node', 'read_skill', 'select_nodes', 'undo_agent_change', 'update_nodes', 'export_html', 'export_code', 'import_file',
         'search_fonts', 'add_fonts', 'remove_fonts', 'search_icons', 'set_tokens', 'storybook_components', 'test_flow', 'import_image', 'import_model',
       ].sort(),
     );
@@ -1467,6 +1467,50 @@ describe('sync relay', () => {
     await post(1, 'read_skill', {});
     const created = await post(2, 'create_nodes', { doc: 'remind-stateless', nodes });
     expect(JSON.parse(created.result.content[0]!.text).note).toBeUndefined();
+  });
+
+  it('exports an artboard and its Weft components as React/TSX + CSS Modules via export_code', async () => {
+    const made = await call('create_nodes', {
+      doc: 'react-export',
+      nodes: [
+        {
+          type: 'frame',
+          tag: 'main',
+          name: 'Pricing Page',
+          frame: { width: 960 },
+          styles: { display: 'flex', flexDirection: 'column', gap: 'var(--space-6)', padding: 'var(--space-6)' },
+          children: [
+            {
+              type: 'frame',
+              name: 'Plan Badge',
+              component: true,
+              styles: { padding: '4px 10px', borderRadius: '999px', backgroundColor: 'var(--color-primary-container)' },
+              children: [{ type: 'text', tag: 'span', name: 'Label', text: 'Pro', bind: { text: 'label' } }],
+            },
+            {
+              type: 'frame',
+              name: 'Starter Badge',
+              instance: { component: 'Plan Badge', props: { label: 'Starter' } },
+            },
+          ],
+        },
+      ],
+    });
+    expect(made.isError).toBe(false);
+    const pageId = made.data.created[0].id as string;
+    const exported = await call('export_code', { doc: 'react-export', id: pageId });
+    expect(exported.isError).toBe(false);
+    const result = exported.data as { entryComponent: string; files: Array<{ path: string; content: string }> };
+    expect(result.entryComponent).toBe('PricingPage');
+    expect(result.files.map((f) => f.path)).toEqual([
+      'PricingPage.tsx',
+      'PricingPage.module.css',
+      'PlanBadge.tsx',
+      'PlanBadge.module.css',
+      'tokens.css',
+    ]);
+    expect(result.files[0]!.content).toContain('<PlanBadge label="Starter" />');
+    expect(result.files[2]!.content).toContain('export interface PlanBadgeProps');
   });
 
   it('refuses MCP calls from a web page on another site, and takes them from local pages and plain clients', async () => {

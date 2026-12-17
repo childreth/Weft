@@ -11,6 +11,13 @@ export { defaultTokens } from './default-tokens';
 export { seedLandingPage } from './seed';
 export { createId } from './ids';
 export { exportArtboardHTML, type ArtboardHTMLOptions } from './export';
+export {
+  exportReactCode,
+  toComponentName,
+  type ExportedFile,
+  type ReactExportOptions,
+  type ReactExportResult,
+} from './export-react';
 export * from './fonts';
 export * from './icons';
 export * from './assets';
