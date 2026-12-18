@@ -795,6 +795,7 @@ ${selection}`;
         : null;
     if (profile === 'full') session.lastSelection = [...selection];
     else if (selection.length > 0) session.lastSelection = [...selection];
+    const userTurnIndex = session.history.length;
     session.history.push({ role: 'user', content: selectionNote ? `${selectionNote}\n${req.prompt}` : req.prompt });
     const outcome = { started: Date.now(), answered: false, errors: [] as string[], refused: 0, refusedEdits: 0, system: '', tools: [] as OllamaTool[], cloud: false, profile, selected: selectedSnapshot, lost: [] as TraceLost[] };
     const emit = (e: AssistEvent) => {
@@ -934,6 +935,8 @@ ${selection}`;
       // Small models answer "I changed…" after every edit was refused: say what happened, before the trace keeps it.
       if (!signal.aborted && outcome.answered && edits <= 0 && outcome.refusedEdits > 0) emit({ type: 'error', message: NOTHING_CHANGED });
       const trace = this.trace(req, session, outcome, signal.aborted, Math.max(edits, 0));
+      // If the turn aborted or errored before the model replied at all, drop the orphaned user turn so retries don't send back-to-back user messages.
+      if (session.history.length === userTurnIndex + 1) session.history.pop();
       if (edits > 0) session.turns.push({ doc: req.doc, depth, trace });
       emit({ type: 'done', edits: Math.max(edits, 0) });
     }
