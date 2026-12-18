@@ -391,6 +391,19 @@ describe('assist', () => {
     expect(requests.at(-1)!.messages.at(-1)!.content).toContain('[Selection cleared: nothing is selected now.]');
   });
 
+  it('nudges the model to stop browsing Storybook after 6 storybook_components calls without an edit', async () => {
+    const queries = ['Button', 'Tag', 'Tile', 'Tabs', 'Slider', 'Toggle'];
+    replies = [
+      ...queries.map((q) => ({ role: 'assistant', content: '', tool_calls: [{ function: { name: 'storybook_components', arguments: { query: q } } }] })),
+      { role: 'assistant', content: 'Ready to build.' },
+    ];
+    await chat({ session: 'sb-nudge-session', prompt: 'rebuild using carbon' });
+    const toolMsgs = requests.at(-1)!.messages.filter((m) => m.role === 'tool');
+    expect(toolMsgs).toHaveLength(6);
+    expect(toolMsgs[4]!.content).not.toContain('Stop browsing Storybook');
+    expect(toolMsgs[5]!.content).toContain('Stop browsing Storybook and build now');
+  });
+
   it('parses array and object arguments a model sent as JSON strings', async () => {
     const doc = server.rooms.get('assist').doc;
     replies = [

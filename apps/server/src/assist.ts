@@ -78,8 +78,10 @@ function unreadableCall(reasoning: string): string {
 }
 const UNREADABLE_NOTICE =
   "The model's last step ended with no reply and no tool call Weft could read: most likely a tool call whose brackets or quotes didn't match. Asking it to write the call again.";
-/** Tools that only read: one of them failing changes nothing on the canvas. */
-const READ_TOOL = /^(get|list|search|read)_/;
+/** Tools that only read: one of them failing changes nothing on the canvas, and succeeding does not invalidate earlier reads. */
+const READ_TOOL = /^(?:(?:get|list|search|read|export)_|storybook_components$)/;
+/** After this many `storybook_components` calls in one turn without an edit, nudge the model to stop catalog-shopping and build. */
+const STORYBOOK_BROWSE_NUDGE_AT = 6;
 const NOTHING_CHANGED = 'Nothing was changed: every edit the model tried was refused (the steps marked above), whatever its reply says. Try again, or ask for one small step.';
 const UNREADABLE_STOP =
   'Stopped: the model again wrote a tool call that could not be read, so nothing from those calls was applied. Try again, ask for one small step, or use another model.';
@@ -842,6 +844,7 @@ ${selection}`;
       const seen = new Set<string>();
       let repeats = 0;
       let unreadable = 0;
+      let sbBrowseCalls = 0;
       /** What the model had reasoned before a call that was lost: sent back with the nudge so it doesn't start over. */
       let lostReasoning = '';
       /** How long a tool result may be. Asked for at the first result: by then the model has answered once, so it is loaded. */
@@ -898,15 +901,23 @@ ${selection}`;
             : await this.callTool(session, tools, name, injectArgs(args, session.injects.get(name) ?? [], req));
           if (!repeated && !text.isError) {
             repeats = 0;
-            if (!READ_TOOL.test(name)) seen.clear();
+            if (!READ_TOOL.test(name)) {
+              seen.clear();
+              sbBrowseCalls = 0;
+            }
           }
+          if (name === 'storybook_components') sbBrowseCalls++;
           seen.add(key);
           emit({ type: 'tool_result', name, ok: !text.isError, text: text.text.slice(0, 400) });
           resultLimit ??= info?.cloud ? MAX_CLOUD_TOOL_RESULT_CHARS : toolResultLimit(await this.loadedContext(req.model, provider, signal));
+          let toolContent = clipToolResult(text.text, resultLimit);
+          if (name === 'storybook_components' && sbBrowseCalls >= STORYBOOK_BROWSE_NUDGE_AT) {
+            toolContent += `\n\n[Note from Weft: You have called storybook_components ${sbBrowseCalls} times this turn without editing the canvas. Stop browsing Storybook and build now with create_nodes or update_nodes using the components you already found.]`;
+          }
           session.history.push({
             role: 'tool',
             tool_name: name,
-            content: clipToolResult(text.text, resultLimit),
+            content: toolContent,
             ...(text.images.length > 0 && { images: text.images }),
           });
         }
