@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as Y from 'yjs';
 import * as awarenessProtocol from 'y-protocols/awareness';
@@ -16,6 +16,10 @@ const MESSAGE_QUERY_AWARENESS = 3;
 
 export const ROOM_NAME = /^[a-zA-Z0-9_-]{1,64}$/;
 const SAVE_DEBOUNCE_MS = 300;
+/** The readable `.weft.json` copy is written once edits pause this long… */
+const JSON_IDLE_MS = 2000;
+/** …or this long after its first unwritten edit, when they never do. */
+const JSON_MAX_WAIT_MS = 10_000;
 const RPC_TIMEOUT_MS = 4000;
 /** An agent's cursor leaves a document after this long without a tool call there. */
 export const AGENT_IDLE_MS = 2 * 60 * 1000;
@@ -50,6 +54,9 @@ export class Room {
   private readonly pending = new Map<number, PendingCall>();
   private rpcSeq = 0;
   private saveTimer: NodeJS.Timeout | null = null;
+  private jsonTimer: NodeJS.Timeout | null = null;
+  /** When the first edit missing from the `.weft.json` copy came in. */
+  private jsonStaleSince: number | null = null;
 
   constructor(
     readonly name: string,
@@ -60,6 +67,8 @@ export class Room {
     else {
       this.doc.repairGradients();
       this.doc.restoreRetiredColors();
+      // The server stopped before it could write the copy.
+      if (this.jsonIsBehind()) this.scheduleJson();
     }
     // The room itself is not a participant; agents get their own awareness clients.
     this.awareness.setLocalState(null);
@@ -70,6 +79,7 @@ export class Room {
       syncProtocol.writeUpdate(enc, update);
       this.broadcast(encoding.toUint8Array(enc));
       this.scheduleSave();
+      this.scheduleJson();
     });
 
     this.awareness.on('update', ({ added, updated, removed }: AwarenessChange, origin: unknown) => {
@@ -265,20 +275,53 @@ export class Room {
     }
   }
 
-  private scheduleSave(): void {
-    if (!this.files || this.saveTimer) return;
-    this.saveTimer = setTimeout(() => this.flush(), SAVE_DEBOUNCE_MS);
+  /** Whether the `.weft.json` copy is missing or older than the `.ydoc`. */
+  private jsonIsBehind(): boolean {
+    const files = this.files;
+    if (!files) return false;
+    const json = statSync(files.json, { throwIfNoEntry: false });
+    return !json || json.mtimeMs < statSync(files.ydoc).mtimeMs;
   }
 
-  flush(): void {
+  private scheduleSave(): void {
+    if (!this.files || this.saveTimer) return;
+    this.saveTimer = setTimeout(() => this.saveYdoc(), SAVE_DEBOUNCE_MS);
+  }
+
+  /** Each edit puts the copy off again, up to `JSON_MAX_WAIT_MS`: it rewrites the whole document, and nothing loads from it. */
+  private scheduleJson(): void {
+    if (!this.files) return;
+    const now = Date.now();
+    this.jsonStaleSince ??= now;
+    if (this.jsonTimer) clearTimeout(this.jsonTimer);
+    this.jsonTimer = setTimeout(() => this.saveJson(), Math.max(0, Math.min(JSON_IDLE_MS, this.jsonStaleSince + JSON_MAX_WAIT_MS - now)));
+  }
+
+  /** The CRDT state, which documents load from. */
+  private saveYdoc(): void {
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveTimer = null;
     const files = this.files;
     if (!files) return;
     mkdirSync(this.dataDir!, { recursive: true });
     writeAtomic(files.ydoc, Y.encodeStateAsUpdate(this.ydoc));
-    // Human-readable, Git-friendly snapshot alongside the CRDT state.
+  }
+
+  /** Human-readable, Git-friendly snapshot alongside the CRDT state. */
+  private saveJson(): void {
+    if (this.jsonTimer) clearTimeout(this.jsonTimer);
+    this.jsonTimer = null;
+    this.jsonStaleSince = null;
+    const files = this.files;
+    if (!files) return;
+    mkdirSync(this.dataDir!, { recursive: true });
     writeAtomic(files.json, JSON.stringify(this.doc.toSnapshot(), null, 2));
+  }
+
+  /** Writes both files now. */
+  flush(): void {
+    this.saveYdoc();
+    this.saveJson();
   }
 
   close(): void {
