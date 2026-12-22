@@ -227,7 +227,8 @@ describe('MCP tools', () => {
     expect(bad.res.isError).toBe(true);
     expect(bad.res.content[0]!.text).toContain('steps[0] (click): needs a target');
     expect(bad.res.content[0]!.text).toContain('steps[1] (fill): needs text');
-  });
+    // The two flows that fail on purpose each wait out their step's time limit.
+  }, 30_000);
 
   it('flags clipped or spilling content, not glyphs past a tight line height', async () => {
     const room = server.rooms.get('shot-overflow');

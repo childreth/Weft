@@ -577,7 +577,7 @@ function ColorTokenHint({ value }: { value: string }) {
   } else if (target) hint = `${name} → ${target}`;
   if (!hint) return null;
   return (
-    <p className="gf-style-hint" data-testid="color-token-hint" title={role ? `Weft's first color names are aliases of Material roles. Use var(--color-${role}), or Update color names in the Colors section.` : undefined}>
+    <p className="gf-style-hint" data-testid="color-token-hint" title={role ? `Weft's first color names are aliases of Material roles. Use var(--color-${role}) instead.` : undefined}>
       {hint}
     </p>
   );

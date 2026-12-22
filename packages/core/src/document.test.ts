@@ -9,7 +9,6 @@ import { ARTBOARD_RESET_CSS, DEFAULT_ARTBOARD_STYLES } from './defaults';
 import { TEXT_ROLES, TEXT_ROLE_GROUPS, textRoleForTagChange, textRoleOf, textRoleStyles, withTagTextRole } from './typography';
 import { defaultTokens } from './default-tokens';
 import { COLOR_ROLES, DEFAULT_SEED, LEGACY_COLOR_ROLES, materialScheme } from './material';
-import { legacyColorOfValue, renameLegacyColors } from './legacy-colors';
 
 function artboard(doc: GridDocument) {
   return doc.createNode({ type: 'frame', name: 'A', frame: { x: 0, y: 0, width: 100, height: 100 } });
@@ -1276,91 +1275,6 @@ describe('old color names', () => {
     expect(old.getThemes().smoky).toEqual({ 'color.surface': '#faf5ee' });
   });
 
-  it('moves themes and layers onto the roles, keeping their colors, in one undo step', () => {
-    const { doc, board } = oldDocument(
-      { 'color.brand': '{color.accent}' },
-      { smoky: { 'color.text': '#3d2e1f', 'color.accent': '#b85c38', 'color.border': '{color.surface-dim}', 'color.surface': '#faf5ee' } },
-    );
-    doc.updateNode(board, { theme: 'smoky' });
-    const card = doc.createNode({
-      type: 'frame',
-      parentId: board,
-      styles: { color: 'var(--color-text)', border: '1px solid var(--color-border)', boxShadow: '0 0 0 2px var(--color-text-muted)' },
-      breakpoints: { mobile: { backgroundColor: 'var(--color-surface-subtle)' } },
-    });
-    // A button that already used the role: the theme's accent reaches it now.
-    const button = doc.createNode({ type: 'frame', parentId: board, tag: 'button', styles: { backgroundColor: 'var(--color-primary)' } });
-    const outside = doc.createNode({ type: 'frame', name: 'B', frame: { x: 200, y: 0, width: 100, height: 100 }, styles: { backgroundColor: 'var(--color-primary)' } });
-    const history = new History(doc);
-    const resolved = () => resolvedTokenValues(doc.tokenSet(), 'smoky');
-    const before = resolved();
-    expect(doc.legacyColorUsage()).toEqual({ layers: 1, overrides: 4 });
-
-    const result = doc.migrateLegacyColors();
-    // Restyled: the button, now in the theme's accent.
-    expect(result).toMatchObject({ layers: 1, restyled: 1, themes: ['smoky'], skipped: [] });
-    expect([doc.getNode(button)?.styles.backgroundColor, doc.getNode(outside)?.styles.backgroundColor]).toEqual(['var(--color-primary)', 'var(--color-primary)']);
-    expect(result.renamed).toMatchObject({ text: 'on-surface', accent: 'primary' });
-    // The old names' values became the roles' values (a reference too); an old name that only pointed at its own role goes.
-    expect(doc.getThemes().smoky).toEqual({ 'color.on-surface': '#3d2e1f', 'color.primary': '#b85c38', 'color.outline-variant': '{color.surface-dim}', 'color.surface': '#faf5ee' });
-    expect(doc.getTokens()).toEqual({ 'color.brand': '{color.primary}' });
-    expect(doc.getNode(card)?.styles).toMatchObject({
-      color: 'var(--color-on-surface)',
-      border: '1px solid var(--color-outline-variant)',
-      boxShadow: '0 0 0 2px var(--color-on-surface-variant)',
-    });
-    expect(doc.getNode(card)?.breakpoints?.mobile).toEqual({ backgroundColor: 'var(--color-surface-container)' });
-    expect(doc.legacyColorUsage()).toEqual({ layers: 0, overrides: 0 });
-    // Every token the theme uses resolves as before; the old names now follow the roles.
-    const after = resolved();
-    expect(after.get('color.on-surface')).toBe('#3d2e1f');
-    for (const name of ['color.text', 'color.accent', 'color.border', 'color.brand', 'color.surface']) expect(after.get(name), name).toBe(before.get(name));
-
-    history.undo();
-    expect(doc.getThemes().smoky).toMatchObject({ 'color.text': '#3d2e1f' });
-    expect(doc.getNode(card)?.styles.color).toBe('var(--color-text)');
-  });
-
-  it('skips an old name whose move would change a color', () => {
-    const { doc } = oldDocument(
-      { 'color.text': '#222222' },
-      {
-        // Both names set, differently: layers using each show a different color.
-        clash: { 'color.accent': '#ff0000', 'color.primary': '#0000ff' },
-        // The role points at the old name.
-        loop: { 'color.border': '#cccccc', 'color.outline-variant': '{color.border}' },
-      },
-    );
-    const card = doc.createNode({ type: 'frame', parentId: doc.getTree()[0]!.id, styles: { color: 'var(--color-text)', backgroundColor: 'var(--color-accent)', borderColor: 'var(--color-border)', textDecorationColor: 'var(--color-text-muted)' } });
-    const result = doc.migrateLegacyColors();
-    const skipped = Object.fromEntries(result.skipped.map((s) => [s.name, s.reason]));
-    expect(skipped.accent).toContain('the clash theme sets color.accent (#ff0000) and color.primary (#0000ff)');
-    expect(skipped.border).toContain('the loop theme sets color.outline-variant to {color.border}');
-    // The document sets color.text, and the built-in dark theme sets on-surface: dark layers would change.
-    expect(skipped.text).toContain('the document sets color.text, but the dark theme sets color.on-surface');
-    expect(result.renamed).toEqual({ 'on-accent': 'on-primary', 'text-muted': 'on-surface-variant', 'surface-subtle': 'surface-container' });
-    expect(doc.getNode(card)?.styles).toMatchObject({
-      color: 'var(--color-text)',
-      backgroundColor: 'var(--color-accent)',
-      borderColor: 'var(--color-border)',
-      textDecorationColor: 'var(--color-on-surface-variant)',
-    });
-    expect(doc.getTokens()).toEqual({ 'color.text': '#222222' });
-  });
-
-  it('skips an old name that refers to a role another old name moves onto', () => {
-    // muted text is on-surface here; moving text onto on-surface would recolor it.
-    const { doc } = oldDocument({}, { chain: { 'color.text': '#111111', 'color.text-muted': '{color.on-surface}' } });
-    const before = resolvedTokenValues(doc.tokenSet(), 'chain').get('color.text-muted');
-    const result = doc.migrateLegacyColors();
-    expect(result.skipped).toEqual([
-      { name: 'text', reason: 'moving it would recolor text-muted in the chain theme' },
-      { name: 'text-muted', reason: 'its color would change in the chain theme' },
-    ]);
-    expect(doc.getThemes().chain).toEqual({ 'color.text': '#111111', 'color.text-muted': '{color.on-surface}' });
-    expect(resolvedTokenValues(doc.tokenSet(), 'chain').get('color.text-muted')).toBe(before);
-  });
-
   it("gives a document that uses Weft's first palette those colors back as its own tokens", () => {
     expect(flattenTokens(defaultTokens.tokens).some((t) => /^color\.(white|neutral|blue)/.test(t.name))).toBe(false);
     // A saved document: a layer and a theme use retired colors.
@@ -1381,14 +1295,6 @@ describe('old color names', () => {
     const other = new GridDocument();
     other.importFile(readWeftFile(JSON.stringify(saved.toSnapshot())));
     expect(other.getTokens()).toMatchObject({ 'color.neutral.600': '#475569', 'color.white': '#ffffff' });
-  });
-
-  it('reads old names in values, longest first', () => {
-    expect(renameLegacyColors('var(--color-text-muted) var(--color-text) {color.text} var(--color-textual)', ['text', 'text-muted'])).toBe(
-      'var(--color-on-surface-variant) var(--color-on-surface) {color.on-surface} var(--color-textual)',
-    );
-    expect(legacyColorOfValue(' var(--color-border) ')).toBe('border');
-    expect(legacyColorOfValue('var(--color-primary)')).toBeUndefined();
   });
 });
 
