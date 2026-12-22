@@ -108,7 +108,7 @@ examples        Zero-dependency local Storybook fixture (`pnpm storybook:example
 evals           Prompts and a results log for testing how well agents build in Weft; replay evals for local models
 ```
 
-Documents persist to `.weft-data/` (`<name>.ydoc` plus a readable `<name>.weft.json`); images to `.weft-data/assets/`, served by `GET /assets/<sha256>.<ext>` and uploaded with `POST /assets` (the file's bytes; local origins only). Contributor and agent rules live in [CLAUDE.md](./CLAUDE.md).
+Documents persist to `.weft-data/`: `<name>.ydoc`, which they load from, saved as you edit, plus a readable `<name>.weft.json`, written once editing pauses for 2 seconds (at least every 10 while it doesn't); images to `.weft-data/assets/`, served by `GET /assets/<sha256>.<ext>` and uploaded with `POST /assets` (the file's bytes; local origins only). Contributor and agent rules live in [CLAUDE.md](./CLAUDE.md).
 
 ## Scripts
 
@@ -189,6 +189,7 @@ CI (`.github/workflows/ci.yml`) runs the typecheck and unit tests on Linux and t
 
 ## Changelog
 
+- **2026-12-22:** Lighter saving. The server rewrote both of a document's files up to three times a second while it was edited; the readable `.weft.json` copy now waits until edits pause for 2 seconds (at most 10 while they don't). The `.ydoc` file, which documents load from, is saved as often as before. Closing the server writes both, and a copy left behind by a crash is brought up to date when the document is next opened.
 - **2026-12-22:** Removed the "Update color names" notice in the Colors section and what was behind it (`GridDocument.legacyColorUsage`/`migrateLegacyColors`, `window.weft.agent.migrateLegacyColors`). To decide whether to show, it re-read every layer after every edit made with nothing selected. Old color names (`color.text`, `color.accent`…) still render as aliases of the Material roles, still can't be set, and the Inspector still says which role each stands for.
 - **2026-12-21:** Faster documents, canvas and startup, with no change to what's drawn or saved:
   - `GridDocument` keeps an index of each layer's children, so commands and reads no longer scan the whole document. Large copies, imports and deletes grow with their own size instead of quadratically, and `get_layout` with descendants no longer holds up the server.
