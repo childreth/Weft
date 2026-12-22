@@ -215,3 +215,58 @@ test('Storybook slots: drop real editable Weft layers into default & named slots
   await page.getByRole('tab', { name: 'Layers' }).click();
   await page.screenshot({ path: 'test-results/m5-storybook-slots.png' });
 });
+
+test('a captured component loads its fonts without restyling the editor', async ({ page }) => {
+  const font = 'd09GMgABAAAAAAA='; // never decoded: only its URL matters here
+  await page.route('https://styles.example/**', (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const css = {
+      '/kit/all.css': `/* @import "skipped.css"; */ @import url("more.css"); html, body, div, button { font: inherit; font-size: 100%; padding: 0; }
+        body { font-family: "Leaky"; line-height: 1; } .gf-layer { display: none; }
+        @font-face { font-family: "Kit Sans"; src: url(../fonts/kit.woff2) format("woff2"); }
+        @media (min-width: 1px) { @font-face { font-family: "Kit Wide"; src: url("wide.woff2"); } body { color: red; } }`,
+      '/kit/more.css': '@font-face { font-family: "Kit Mono"; src: url("mono.woff2"); } button { display: none; }',
+    }[path];
+    const headers = { 'access-control-allow-origin': '*' };
+    return css ? route.fulfill({ contentType: 'text/css', headers, body: css }) : route.fulfill({ contentType: 'font/woff2', headers, body: Buffer.from(font, 'base64') });
+  });
+  await page.goto('/?ephemeral');
+  await page.waitForFunction(() => window.weft?.scene.nodes.size > 0);
+  const looks = () =>
+    page.evaluate(() =>
+      ['body', '.gf-layer', '.gf-layer-name', '.gf-tool', '.gf-panel-title, .gf-section-header h2'].map((s) => {
+        const c = getComputedStyle(document.querySelector(s)!);
+        return [s, c.font, c.color, c.display, c.padding].join(' | ');
+      }),
+    );
+  const before = await looks();
+  await page.evaluate(() => {
+    const { doc } = window.weft;
+    doc.createNode({
+      type: 'frame',
+      name: 'Kit button',
+      parentId: doc.getChildren(null)[0]!.id,
+      storybook: {
+        storyId: 'kit-button--default',
+        args: {},
+        snapshot: {
+          src: `asset:${'a'.repeat(64)}.png`,
+          width: 120,
+          height: 40,
+          html: '<button>Buy</button>',
+          css: ':host { display: block; font-family: "Kit Sans"; }',
+          globalCss: '@import url("https://styles.example/kit/all.css");\n@import url("https://down.invalid/x.css");\n@property --kit-ring { syntax: "*"; inherits: false; }',
+        },
+      },
+    });
+  });
+  const globals = () => page.evaluate(() => document.getElementById('weft-storybook-globals')?.textContent ?? '');
+  await expect.poll(globals).toContain('Kit Sans');
+  const css = await globals();
+  expect(css).toContain('https://styles.example/fonts/kit.woff2');
+  expect(css).toContain('https://styles.example/kit/mono.woff2');
+  expect(css).toContain('Kit Wide');
+  expect(css).toContain('@property --kit-ring');
+  expect(css).not.toMatch(/@import|Leaky|inherit;|display/);
+  expect(await looks()).toEqual(before);
+});

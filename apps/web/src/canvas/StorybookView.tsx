@@ -1,7 +1,6 @@
 import { createElement, useEffect, useLayoutEffect, useRef, type CSSProperties, type ReactNode } from 'react';
 import {
   encodeStorybookArgs,
-  mergeStorybookGlobalCss,
   normalizeStorybookUrl,
   sanitizeStorybookCss,
   sanitizeStorybookHtml,
@@ -11,23 +10,10 @@ import { HTTP_URL, displaySrc } from '../editor/assets';
 import { scene } from '../editor/editor';
 import { useEditor } from '../editor/store';
 import { useStorybookUrl } from '../editor/storybook';
+import { hoistStorybookGlobalCss } from './storybookGlobals';
 
 /** Extra transparent gutter around Live-JS iframes so focus rings, outlines, and drop shadows aren't clipped. */
 const INTERACT_BLEED = 8;
-
-/** Deduplicated document-level `<style>` for Storybook `@import`, `@font-face`, and `@property` rules. */
-const hoistedGlobalChunks = new Set<string>();
-function hoistStorybookGlobalCss(globalCss: string | undefined): void {
-  if (!globalCss || hoistedGlobalChunks.has(globalCss)) return;
-  hoistedGlobalChunks.add(globalCss);
-  let el = document.getElementById('weft-storybook-globals') as HTMLStyleElement | null;
-  if (!el) {
-    el = document.createElement('style');
-    el.id = 'weft-storybook-globals';
-    document.head.appendChild(el);
-  }
-  el.textContent = mergeStorybookGlobalCss(hoistedGlobalChunks);
-}
 
 /** Encodes a Storybook base URL into a URL-safe base64 path segment for `/storybook/embed/<base>/iframe.html`. */
 function toBase64Url(input: string): string {

@@ -9,9 +9,11 @@ import { getDocTokens, subscribeTokens, useDocTokens } from '../editor/fonts';
 import { NodeView } from './NodeView';
 
 // color-scheme: the editor's own (dark) would inherit into artboards and restyle default controls, unlike an exported page.
+// Text that sets no size or line height takes the browser's, as on an exported page, not the editor's own 12px.
 // contain: layout style paint isolates mutations and style/paint invalidation within each artboard (:host already clips via overflow: hidden).
 const ARTBOARD_BASE_CSS = `
 :host { display: block; width: 100%; height: 100%; overflow: hidden; user-select: none; container: artboard / inline-size; color-scheme: normal; contain: layout style paint; }
+:host { font-size: medium; line-height: normal; }
 :host > * { --gf-zoom: 1; }
 :host([data-interact]) { user-select: auto; }
 :host([data-interact][data-tilt-root]) { overflow: visible; contain: none; }
