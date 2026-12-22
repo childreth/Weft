@@ -140,3 +140,43 @@ test('layers panel resizes by dragging its edge, clamped to 240–340px', async 
   await drag(-500);
   expect(await width()).toBe(240);
 });
+
+test('a long list: rows out of view keep their place, and selecting, ranges and dragging reach them', async ({ page }) => {
+  await open(page);
+  const { board, items } = await page.evaluate(() => {
+    const { doc } = window.weft;
+    const board = doc.createNode({ type: 'frame', name: 'Long list', frame: { x: 2000, y: 0, width: 400, height: 800 } });
+    const items = Array.from({ length: 300 }, (_, i) => doc.createNode({ type: 'text', parentId: board, name: `Item ${i}`, text: `Item ${i}` }));
+    return { board, items };
+  });
+  const panel = await row(page, board).evaluateHandle((el) => {
+    let p = el.parentElement!;
+    while (p.scrollHeight <= p.clientHeight) p = p.parentElement!;
+    return p;
+  });
+  await expect(row(page, items[299]!)).not.toBeInViewport();
+
+  // Selected on the canvas, a layer far down the list is scrolled to and drawn.
+  await page.evaluate((id) => window.weft.editor.getState().select([id]), items[299]!);
+  await expect(row(page, items[299]!)).toBeInViewport();
+  await expect(row(page, items[299]!).locator('.gf-layer-name')).toHaveText('Item 299');
+  // Skipped rows take the space they would when drawn, so nothing jumps while scrolling.
+  const heights = await panel.evaluate((p) => {
+    const skipped = p.scrollHeight;
+    const style = document.head.appendChild(document.createElement('style'));
+    style.textContent = '.gf-layer { content-visibility: visible !important; }';
+    const drawn = p.scrollHeight;
+    style.remove();
+    return { skipped, drawn };
+  });
+  expect(heights.skipped).toBe(heights.drawn);
+
+  // Drag among rows that started out of view.
+  await row(page, items[299]!).dragTo(row(page, items[295]!), { targetPosition: { x: 60, y: 2 } });
+  expect((await childNames(page, board)).slice(-5)).toEqual(['Item 299', 'Item 295', 'Item 296', 'Item 297', 'Item 298']);
+
+  // A range from one end to the other takes every row between.
+  await row(page, items[0]!).click();
+  await row(page, items[298]!).click({ modifiers: ['Shift'] });
+  expect(await selection(page)).toHaveLength(300);
+});

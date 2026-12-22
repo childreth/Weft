@@ -730,6 +730,29 @@ describe('MCP tools', () => {
     expect(part.text).toContain('Reading 19 on screen 3');
   });
 
+  it('reads a large canvas in full only as deep as fits, and one artboard all the way down', async () => {
+    const room = server.rooms.get('big-full');
+    const styles = { color: 'var(--color-on-surface-variant)', fontSize: 'var(--font-size-body-sm)', lineHeight: 'var(--line-height-body-sm)', padding: 'var(--space-4)' };
+    for (let a = 0; a < 20; a++) {
+      const board = room.doc.createNode({ type: 'frame', parentId: null, name: `Screen ${a}`, frame: { x: a * 400, y: 0, width: 390, height: 800 } });
+      const list = room.doc.createNode({ type: 'frame', parentId: board, name: 'List', styles });
+      for (let i = 0; i < 25; i++) room.doc.createNode({ type: 'text', parentId: list, text: `Reading ${i} on screen ${a}`, styles });
+    }
+    const all = await call('get_canvas', { doc: 'big-full' });
+    expect(all.text.length).toBeLessThan(100_000);
+    expect(all.data.note).toContain('stops 1 level below each artboard');
+    const screen = all.data.nodes.find((n: { name: string }) => n.name === 'Screen 3');
+    expect(screen.children[0]).toMatchObject({ name: 'List', styles, childCount: 25 });
+    // One artboard comes back whole, and so does everything when a depth is asked for. No indentation either way.
+    const part = await call('get_canvas', { doc: 'big-full', rootId: screen.id });
+    expect(part.data.note).toBeUndefined();
+    expect(part.data.nodes[0].children[0].children[24]).toMatchObject({ text: 'Reading 24 on screen 3', styles });
+    const deep = await call('get_canvas', { doc: 'big-full', maxDepth: 12 });
+    expect(deep.data.note).toBeUndefined();
+    expect(deep.text).toContain('Reading 24 on screen 19');
+    expect([all, part, deep].some((r) => r.text.includes('\n'))).toBe(false);
+  });
+
   it('accepts definition lists and tables', async () => {
     const room = server.rooms.get('tags');
     const [page] = room.doc.getTree();
