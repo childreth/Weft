@@ -1,22 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { parseCameraOrbit, parseScene3D, type Material3D, type Part3D, type ParticleStream3D, type Scene3D, type Spin3D } from '@weft/core';
-
-export interface OrbitState {
-  theta: number;
-  phi: number;
-  radius: number;
-  target: [number, number, number];
-  fov: number;
-}
-
-const DEFAULT_ORBIT: OrbitState = {
-  theta: (34 * Math.PI) / 180,
-  phi: (72 * Math.PI) / 180,
-  radius: 6.4,
-  target: [0, 0, 0],
-  fov: 38,
-};
+import { parseScene3D, type Material3D, type Part3D, type ParticleStream3D, type Scene3D, type Spin3D } from '@weft/core';
+import type { OrbitState } from './orbit';
 
 let sharedRenderer: THREE.WebGLRenderer | null = null;
 let glowSpriteTexture: THREE.CanvasTexture | null = null;
@@ -151,6 +136,30 @@ function getRenderer(): THREE.WebGLRenderer {
     sharedRenderer.outputColorSpace = THREE.SRGBColorSpace;
   }
   return sharedRenderer;
+}
+
+/** Largest drawing buffer kept for the next viewport, in pixels: a deep zoom shouldn't hold on to its memory. */
+const MAX_KEPT_PIXELS = 2048 * 2048;
+const buffer = { width: 0, height: 0 };
+
+/**
+ * Readies the shared renderer to draw `width`×`height` in the bottom-left corner of
+ * its buffer. Resizing reallocates the buffer, and viewports of different sizes
+ * take turns every frame, so it only grows, within `MAX_KEPT_PIXELS`.
+ */
+function prepareRenderer(width: number, height: number): THREE.WebGLRenderer {
+  const renderer = getRenderer();
+  const grown = { width: Math.max(width, buffer.width), height: Math.max(height, buffer.height) };
+  const next = grown.width * grown.height <= MAX_KEPT_PIXELS ? grown : { width, height };
+  if (next.width !== buffer.width || next.height !== buffer.height) {
+    Object.assign(buffer, next);
+    renderer.setPixelRatio(1);
+    renderer.setSize(next.width, next.height, false);
+  }
+  renderer.setViewport(0, 0, width, height);
+  renderer.setScissor(0, 0, width, height);
+  renderer.setScissorTest(true);
+  return renderer;
 }
 
 /** Resolves a hex color or `var(--token)` CSS expression against `hostEl`. */
@@ -419,31 +428,6 @@ function loadGlb(url: string): Promise<THREE.Group> {
   return cached.then((g) => g.clone(true));
 }
 
-export function initialOrbit(cameraOrbitAttr: string | undefined, sceneSpec: Scene3D | null): OrbitState {
-  const base: OrbitState = {
-    ...DEFAULT_ORBIT,
-    target: sceneSpec?.camera?.target ? [...sceneSpec.camera.target] : [0, 0, 0],
-    fov: sceneSpec?.camera?.fov ?? DEFAULT_ORBIT.fov,
-  };
-  if (sceneSpec?.camera?.position) {
-    const [x, y, z] = sceneSpec.camera.position;
-    const dx = x - base.target[0];
-    const dy = y - base.target[1];
-    const dz = z - base.target[2];
-    const r = Math.hypot(dx, dy, dz) || DEFAULT_ORBIT.radius;
-    base.radius = r;
-    base.phi = Math.acos(Math.max(-1, Math.min(1, dy / r)));
-    base.theta = Math.atan2(dx, dz);
-  }
-  const parsed = parseCameraOrbit(cameraOrbitAttr);
-  if (parsed) {
-    base.theta = parsed.theta;
-    base.phi = parsed.phi;
-    base.radius = parsed.radius;
-  }
-  return base;
-}
-
 export interface Weft3DSceneHandle {
   render: (
     canvas: HTMLCanvasElement,
@@ -529,6 +513,13 @@ export async function buildWeft3DScene(hostEl: HTMLElement, src?: string, sceneJ
       });
     }
   });
+  // Three.js scales points by the buffer's height, not the viewport's: `render` corrects for the difference.
+  const pointSizes: { mat: THREE.PointsMaterial; size: number }[] = [];
+  scene.traverse((obj) => {
+    if (obj instanceof THREE.Points && obj.material instanceof THREE.PointsMaterial && obj.material.sizeAttenuation) {
+      pointSizes.push({ mat: obj.material, size: obj.material.size });
+    }
+  });
   let lastHighlightKey = '';
 
   const applyHighlight = (highlight?: string[]) => {
@@ -610,9 +601,8 @@ export async function buildWeft3DScene(hostEl: HTMLElement, src?: string, sceneJ
       );
       camera.lookAt(orbit.target[0], orbit.target[1], orbit.target[2]);
 
-      const renderer = getRenderer();
-      renderer.setPixelRatio(1);
-      renderer.setSize(pixelW, pixelH, false);
+      const renderer = prepareRenderer(pixelW, pixelH);
+      for (const p of pointSizes) p.mat.size = (p.size * pixelH) / buffer.height;
       renderer.render(scene, camera);
 
       if (canvas.width !== pixelW || canvas.height !== pixelH) {
@@ -622,7 +612,7 @@ export async function buildWeft3DScene(hostEl: HTMLElement, src?: string, sceneJ
       const ctx = canvas.getContext('2d');
       if (ctx) {
         ctx.clearRect(0, 0, pixelW, pixelH);
-        ctx.drawImage(renderer.domElement, 0, 0, pixelW, pixelH);
+        ctx.drawImage(renderer.domElement, 0, buffer.height - pixelH, pixelW, pixelH, 0, 0, pixelW, pixelH);
       }
     },
     dispose() {

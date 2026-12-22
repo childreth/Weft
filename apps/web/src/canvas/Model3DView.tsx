@@ -2,7 +2,11 @@ import { createElement, useCallback, useEffect, useMemo, useRef, useState } from
 import { formatCameraOrbit, hasAnimatedParts, hasExplodableParts, parseCameraOrbit, parseScene3D, type ViewPreset3D } from '@weft/core';
 import { doc, run } from '../editor/editor';
 import { useEditor } from '../editor/store';
-import { buildWeft3DScene, initialOrbit, type OrbitState, type Weft3DSceneHandle } from './threeEngine';
+import { initialOrbit, type OrbitState } from './orbit';
+import type { Weft3DSceneHandle } from './threeEngine';
+
+/** Three.js is about half of the editor's code, so it loads with the first viewport drawn, not with the editor. */
+const loadEngine = () => import('./threeEngine');
 
 interface Model3DViewProps {
   nodeId?: string;
@@ -203,7 +207,10 @@ export function Model3DView({ nodeId, props, src, sceneJson, cameraOrbit, animat
       if (cancelled || !handle) return;
       handle.render(canvas, host, orbitRef.current, elapsedRef.current, highlightRef.current, explodeFactorRef.current);
     };
-    void buildWeft3DScene(host, src, sceneJson).then((built) => {
+    void (async () => {
+      const { buildWeft3DScene } = await loadEngine();
+      if (cancelled) return;
+      const built = await buildWeft3DScene(host, src, sceneJson);
       if (cancelled) {
         built.dispose();
         return;
@@ -211,7 +218,7 @@ export function Model3DView({ nodeId, props, src, sceneJson, cameraOrbit, animat
       handle = built;
       sceneRef.current = built;
       draw();
-    });
+    })().catch((err: unknown) => console.error('Could not draw the 3D viewport', err));
     const ro = new ResizeObserver(draw);
     ro.observe(host);
     return () => {
@@ -232,11 +239,12 @@ export function Model3DView({ nodeId, props, src, sceneJson, cameraOrbit, animat
     sceneRef.current.render(canvas, host, orbit, elapsedRef.current, activeView?.highlight, explodeFactor);
   }, [orbit, activeView, explodeFactor]);
 
-  // 60fps animation loop when animating is enabled.
+  // 60fps animation loop when animating is enabled, while the viewport is on screen.
   useEffect(() => {
-    if (!animating || !animatable) return;
+    const target = hostRef.current;
+    if (!animating || !animatable || !target) return;
     let raf = 0;
-    let last = performance.now();
+    let last = 0;
     const tick = (now: number) => {
       const dt = Math.min(0.1, (now - last) / 1000);
       last = now;
@@ -248,8 +256,17 @@ export function Model3DView({ nodeId, props, src, sceneJson, cameraOrbit, animat
       }
       raf = requestAnimationFrame(tick);
     };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
+    const visibility = new IntersectionObserver((entries) => {
+      cancelAnimationFrame(raf);
+      if (!entries.at(-1)!.isIntersecting) return;
+      last = performance.now();
+      raf = requestAnimationFrame(tick);
+    });
+    visibility.observe(target);
+    return () => {
+      visibility.disconnect();
+      cancelAnimationFrame(raf);
+    };
   }, [animating, animatable]);
 
   // Native listeners, as everywhere on the canvas: React dispatches events from

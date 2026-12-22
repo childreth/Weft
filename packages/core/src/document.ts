@@ -26,7 +26,6 @@ import {
   bindIssues,
   cleanBindings,
   componentPropSpecs,
-  componentProps,
   componentAttributeProps,
   componentSlots,
   componentStyleProps,
@@ -35,6 +34,7 @@ import {
   instanceTree,
   matchInstance,
   mergeBindings,
+  propDefaults,
   propIssues,
   reachesComponent,
   slotNameIssue,
@@ -397,6 +397,9 @@ export function readWeftFile(json: string): WeftFile {
   return { artboards, fonts, tokens, themes, assets };
 }
 
+const parentOf = (y: YNode): string | null => (y.get('parentId') as string | null | undefined) ?? null;
+const indexOf = (y: YNode): string => (y.get('index') as string | undefined) ?? 'a0';
+
 export function readNode(y: YNode): SceneNode {
   const styles = y.get('styles') as Y.Map<string> | undefined;
   const attributes = y.get('attributes') as Y.Map<string> | undefined;
@@ -405,8 +408,8 @@ export function readNode(y: YNode): SceneNode {
     type: y.get('type') as NodeType,
     name: (y.get('name') as string | undefined) ?? '',
     tag: y.get('tag') as SemanticTag,
-    parentId: (y.get('parentId') as string | null | undefined) ?? null,
-    index: (y.get('index') as string | undefined) ?? 'a0',
+    parentId: parentOf(y),
+    index: indexOf(y),
     styles: styles ? (styles.toJSON() as StyleMap) : {},
     attributes: attributes ? (attributes.toJSON() as Record<string, string>) : {},
   };
@@ -772,6 +775,16 @@ export class GridDocument {
   /** Document-level settings (e.g. connected `storybookUrl`). */
   readonly settings: Y.Map<string>;
 
+  /**
+   * Layer ids by parent, so finding a layer's children doesn't read the whole
+   * document. Built on first use (`childIds`). Commands read what earlier ones in
+   * the same transaction wrote, so everything here that adds, removes or moves a
+   * layer updates it on the spot (`reparent`, `removeLayer`); any transaction that
+   * changed the structure, a remote edit or an undo included, drops it before
+   * observers run.
+   */
+  private childIndex: Map<string | null, Set<string>> | null = null;
+
   constructor(ydoc: Y.Doc = new Y.Doc()) {
     this.ydoc = ydoc;
     this.nodes = ydoc.getMap<YNode>('nodes');
@@ -779,6 +792,15 @@ export class GridDocument {
     this.tokens = ydoc.getMap<string>('tokens');
     this.themes = ydoc.getMap<Record<string, string>>('themes');
     this.settings = ydoc.getMap<string>('settings');
+    ydoc.on('beforeObserverCalls', (transaction: Y.Transaction) => {
+      if (!this.childIndex) return;
+      for (const [type, keys] of transaction.changed) {
+        if ((type as unknown) === this.nodes || ((type.parent as unknown) === this.nodes && keys.has('parentId'))) {
+          this.childIndex = null;
+          return;
+        }
+      }
+    });
   }
 
   /** The Yjs types a per-user undo stack should track. */
@@ -1170,58 +1192,50 @@ export class GridDocument {
   }
 
   getChildren(parentId: string | null): SceneNode[] {
-    return sortSiblings(this.getNodes().filter((n) => n.parentId === parentId));
+    return this.sortedChildIds(parentId).map((id) => this.getNode(id)!);
   }
 
   getDescendantIds(id: string): string[] {
-    const byParent = this.childIdsByParent();
     const out: string[] = [];
-    const stack = [...(byParent.get(id) ?? [])];
+    const stack = [...this.childIds(id)];
     while (stack.length) {
       const next = stack.pop()!;
       out.push(next);
-      stack.push(...(byParent.get(next) ?? []));
+      stack.push(...this.childIds(next));
     }
     return out;
   }
 
   /** Nested JSON view of a subtree (or every artboard when rootId is omitted). */
   getTree(rootId?: string): SceneTree[] {
-    const all = new Map(this.getNodes().map((n) => [n.id, n]));
-    const byParent = new Map<string | null, SceneNode[]>();
-    for (const n of all.values()) {
-      const list = byParent.get(n.parentId) ?? [];
-      list.push(n);
-      byParent.set(n.parentId, list);
-    }
-    const build = (n: SceneNode): SceneTree => {
-      const { parentId: _p, index: _i, ...rest } = n;
-      return { ...rest, children: sortSiblings(byParent.get(n.id) ?? []).map(build) };
+    const build = (id: string): SceneTree => {
+      const { parentId: _p, index: _i, ...rest } = this.getNode(id)!;
+      return { ...rest, children: this.sortedChildIds(id).map(build) };
     };
     if (rootId) {
-      const root = all.get(rootId);
-      if (!root) throw new GridError(`Node ${rootId} not found`);
-      return [build(root)];
+      if (!this.has(rootId)) throw new GridError(`Node ${rootId} not found`);
+      return [build(rootId)];
     }
-    return sortSiblings(byParent.get(null) ?? []).map(build);
+    return this.sortedChildIds(null).map(build);
   }
 
-  /** Read access for code that works on any scene (components, expansion): the nodes as they are now. */
+  /**
+   * Read access for code that works on any scene (components, expansion). Each
+   * layer is read the first time it's asked for and kept, so take a new one
+   * after changing the document.
+   */
   scene(): SceneLookup {
-    const nodes = new Map(this.getNodes().map((n) => [n.id, n]));
-    const byParent = new Map<string, SceneNode[]>();
-    for (const n of nodes.values()) {
-      if (n.parentId === null) continue;
-      const list = byParent.get(n.parentId) ?? [];
-      list.push(n);
-      byParent.set(n.parentId, list);
-    }
+    const nodes = new Map<string, SceneNode>();
     const children = new Map<string, string[]>();
     return {
-      node: (id) => nodes.get(id),
+      node: (id) => {
+        let node = nodes.get(id);
+        if (!node && (node = this.getNode(id))) nodes.set(id, node);
+        return node;
+      },
       children: (id) => {
         let ids = children.get(id);
-        if (!ids) children.set(id, (ids = sortSiblings(byParent.get(id) ?? []).map((n) => n.id)));
+        if (!ids) children.set(id, (ids = this.sortedChildIds(id)));
         return ids;
       },
     };
@@ -1245,19 +1259,26 @@ export class GridDocument {
     instances: number;
   }> {
     const scene = this.scene();
-    const nodes = this.getNodes();
-    return sortSiblings(nodes.filter((n) => n.component)).map((n) => {
-      const styleProps = componentStyleProps(n.id, scene);
-      const attributeProps = componentAttributeProps(n.id, scene);
+    const mains: SceneNode[] = [];
+    const instances = new Map<string, number>();
+    for (const [id, y] of this.nodes) {
+      if (y.get('component') === true) mains.push(scene.node(id)!);
+      const component = y.get('instance');
+      if (typeof component === 'string') instances.set(component, (instances.get(component) ?? 0) + 1);
+    }
+    return sortSiblings(mains).map((n) => {
+      const specs = componentPropSpecs(n.id, scene);
+      const styleProps = componentStyleProps(specs);
+      const attributeProps = componentAttributeProps(specs);
       const slots = componentSlots(n.id, scene);
       return {
         id: n.id,
         name: n.name,
-        props: componentProps(n.id, scene),
+        props: propDefaults(specs),
         ...(Object.keys(styleProps).length && { styleProps }),
         ...(Object.keys(attributeProps).length && { attributeProps }),
         ...(slots.length && { slots }),
-        instances: nodes.filter((i) => i.instance?.component === n.id).length,
+        instances: instances.get(n.id) ?? 0,
       };
     });
   }
@@ -1335,6 +1356,7 @@ export class GridDocument {
       y.set('tag', tag);
       y.set('name', input.name ?? defaultName(input.type, tag));
       y.set('parentId', parentId);
+      this.reparent(id, undefined, parentId);
       y.set('index', index);
       if (input.type === 'text') y.set('text', input.text ?? '');
       if (parentId === null) y.set('frame', normalizeFrame(input.frame ?? DEFAULT_FRAME));
@@ -1493,7 +1515,7 @@ export class GridDocument {
   deleteNodes(ids: readonly string[], origin: Origin = ORIGIN_LOCAL): void {
     const doomed = new Set<string>();
     for (const id of ids) {
-      if (!this.nodes.has(id)) continue;
+      if (doomed.has(id) || !this.nodes.has(id)) continue;
       doomed.add(id);
       for (const d of this.getDescendantIds(id)) doomed.add(d);
     }
@@ -1505,7 +1527,7 @@ export class GridDocument {
       if (users.length) throw new GridError(this.componentInUseMessage(id, users, ids));
     }
     this.transact(() => {
-      for (const id of doomed) this.nodes.delete(id);
+      for (const id of doomed) this.removeLayer(id);
     }, origin);
   }
 
@@ -1538,6 +1560,7 @@ export class GridDocument {
       const wasRoot = y.get('parentId') === null;
       const oldParent = (y.get('parentId') as string | null | undefined) ?? null;
       y.set('parentId', parentId);
+      this.reparent(id, oldParent, parentId);
       y.set('index', index);
       if (parentId === null && !wasRoot) y.set('frame', { ...DEFAULT_FRAME });
       if (parentId !== null && wasRoot) y.delete('frame');
@@ -1860,6 +1883,7 @@ export class GridDocument {
         if (node.source === undefined && existingChildren.has(node.id)) {
           const cy = this.requireY(node.id);
           const index = this.indexFor(parentId, null, node.id);
+          this.reparent(node.id, parentOf(cy), parentId);
           cy.set('parentId', parentId);
           cy.set('index', index);
           cy.delete('slot');
@@ -1932,7 +1956,7 @@ export class GridDocument {
     const differing = <T>(own: Readonly<Record<string, T>> | undefined, base: Readonly<Record<string, T>> | undefined): Record<string, T> =>
       Object.fromEntries(Object.entries(own ?? {}).filter(([key, value]) => base?.[key] !== value));
     this.transact(() => {
-      for (const d of this.getDescendantIds(id)) this.nodes.delete(d);
+      for (const d of this.getDescendantIds(id)) this.removeLayer(d);
       y.set('type', 'frame');
       y.set('tag', 'div');
       y.delete('text');
@@ -2124,6 +2148,7 @@ export class GridDocument {
     if ((snapshot.format as string) !== 'weft' && (snapshot.format as string) !== 'gridforge' || snapshot.version !== 1) throw new GridError('Unsupported snapshot');
     this.transact(() => {
       this.nodes.clear();
+      this.childIndex = null;
       this.fonts.clear();
       this.tokens.clear();
       this.themes.clear();
@@ -2328,25 +2353,51 @@ export class GridDocument {
     return issues;
   }
 
-  private childIdsByParent(): Map<string | null, string[]> {
-    const map = new Map<string | null, string[]>();
-    for (const [id, y] of this.nodes) {
-      const parentId = (y.get('parentId') as string | null | undefined) ?? null;
-      const list = map.get(parentId) ?? [];
-      list.push(id);
-      map.set(parentId, list);
+  /** Ids of the layers in `parentId` (null: the artboards), in no particular order. */
+  private childIds(parentId: string | null): Iterable<string> {
+    if (!this.childIndex) {
+      this.childIndex = new Map();
+      for (const [id, y] of this.nodes) this.reparent(id, undefined, parentOf(y));
     }
-    return map;
+    return this.childIndex.get(parentId) ?? [];
+  }
+
+  /** Ids of the layers in `parentId`, in sibling order. */
+  private sortedChildIds(parentId: string | null): string[] {
+    return this.siblings(parentId).map((s) => s.id);
+  }
+
+  private siblings(parentId: string | null): { id: string; index: string }[] {
+    return sortSiblings([...this.childIds(parentId)].map((id) => ({ id, index: indexOf(this.nodes.get(id)!) })));
+  }
+
+  /** Records in `childIndex` that a layer moved; `from` undefined for a new one, `to` for a removed one. */
+  private reparent(id: string, from: string | null | undefined, to: string | null | undefined): void {
+    if (!this.childIndex) return;
+    if (from !== undefined) this.childIndex.get(from)?.delete(id);
+    if (to === undefined) return;
+    const ids = this.childIndex.get(to);
+    if (ids) ids.add(id);
+    else this.childIndex.set(to, new Set([id]));
+  }
+
+  private removeLayer(id: string): void {
+    this.reparent(id, parentOf(this.requireY(id)), undefined);
+    this.nodes.delete(id);
   }
 
   private indexFor(parentId: string | null, beforeId: string | null, excludeId?: string): string {
-    const siblings = sortSiblings(
-      [...this.nodes.values()]
-        .filter((y) => ((y.get('parentId') as string | null | undefined) ?? null) === parentId && y.get('id') !== excludeId)
-        .map((y) => ({ id: y.get('id') as string, index: y.get('index') as string })),
-    );
+    if (beforeId === null) {
+      // The usual case (every layer of a copy or an import): the last index, without sorting.
+      let last: string | null = null;
+      for (const id of this.childIds(parentId)) {
+        const index = id === excludeId ? null : indexOf(this.nodes.get(id)!);
+        if (index !== null && (last === null || index > last)) last = index;
+      }
+      return generateKeyBetween(last, null);
+    }
+    const siblings = this.siblings(parentId).filter((s) => s.id !== excludeId);
     const last = siblings.at(-1)?.index ?? null;
-    if (beforeId === null) return generateKeyBetween(last, null);
     const i = siblings.findIndex((s) => s.id === beforeId);
     if (i < 0) throw new GridError(`${beforeId} is not a child of ${parentId ?? 'the page'}`);
     const prev = siblings[i - 1]?.index ?? null;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
-import { GridDocument, GridError, ORIGIN_AGENT, compileBreakpointCSS, compileStateCSS, readClipboard, readWeftFile, styleIssues, treeIssues } from './document';
+import { GridDocument, GridError, ORIGIN_AGENT, ORIGIN_LOCAL, compileBreakpointCSS, compileStateCSS, readClipboard, readWeftFile, styleIssues, treeIssues } from './document';
 import { exportArtboardHTML } from './export';
 import { History } from './history';
 import { seedLandingPage } from './seed';
@@ -1389,5 +1389,56 @@ describe('old color names', () => {
     );
     expect(legacyColorOfValue(' var(--color-border) ')).toBe('border');
     expect(legacyColorOfValue('var(--color-primary)')).toBeUndefined();
+  });
+});
+
+describe('child index', () => {
+  /** The structure read by a document that has never cached anything, from the same Yjs state. */
+  const fresh = (doc: GridDocument) => {
+    const ydoc = new Y.Doc();
+    Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(doc.ydoc));
+    return new GridDocument(ydoc).getTree();
+  };
+  const board = (doc: GridDocument) => doc.createNode({ type: 'frame', frame: { x: 0, y: 0, width: 100, height: 100 } });
+
+  it('is right in the middle of a transaction', () => {
+    const doc = new GridDocument();
+    const a = board(doc);
+    const b = board(doc);
+    expect(doc.getChildren(a)).toEqual([]); // builds the index
+    doc.transact(() => {
+      const [x, y, z] = ['x', 'y', 'z'].map((text) => doc.createNode({ type: 'text', text, parentId: a })) as [string, string, string];
+      expect(doc.getChildren(a).map((n) => n.id)).toEqual([x, y, z]);
+      doc.moveNode(z, a, x);
+      expect(doc.getChildren(a).map((n) => n.id)).toEqual([z, x, y]);
+      doc.moveNode(x, b);
+      doc.deleteNodes([y]);
+      expect(doc.getChildren(a).map((n) => n.id)).toEqual([z]);
+      expect(doc.getDescendantIds(b)).toEqual([x]);
+    });
+    expect(doc.getTree()).toEqual(fresh(doc));
+  });
+
+  it('follows undo, redo and edits from another editor', () => {
+    const doc = new GridDocument();
+    const a = board(doc);
+    const text = doc.createNode({ type: 'text', text: 'one', parentId: a });
+    const undo = new Y.UndoManager(doc.undoScope, { trackedOrigins: new Set([ORIGIN_LOCAL]), captureTimeout: 0 });
+    doc.deleteNodes([text]);
+    expect(doc.getChildren(a)).toEqual([]);
+    undo.undo();
+    expect(doc.getChildren(a).map((n) => n.id)).toEqual([text]);
+    undo.redo();
+    expect(doc.getChildren(a)).toEqual([]);
+
+    const other = new GridDocument();
+    Y.applyUpdate(other.ydoc, Y.encodeStateAsUpdate(doc.ydoc));
+    const remote = other.createNode({ type: 'text', text: 'remote', parentId: a });
+    // An observer reads the document before the transaction's own caller gets to.
+    const seen: string[][] = [];
+    doc.nodes.observeDeep(() => seen.push(doc.getChildren(a).map((n) => n.id)));
+    Y.applyUpdate(doc.ydoc, Y.encodeStateAsUpdate(other.ydoc));
+    expect(seen).toEqual([[remote]]);
+    expect(doc.getTree()).toEqual(fresh(doc));
   });
 });

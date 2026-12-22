@@ -189,19 +189,24 @@ export function componentPropSpecs(componentId: string, scene: SceneLookup): Rec
   return specs;
 }
 
+/** What each prop shows by default. */
+export function propDefaults(specs: Readonly<Record<string, PropSpec>>): Record<string, string> {
+  return Object.fromEntries(Object.entries(specs).map(([name, spec]) => [name, spec.default]));
+}
+
 /** A component's props with their defaults (what the component itself shows). */
 export function componentProps(componentId: string, scene: SceneLookup): Record<string, string> {
-  return Object.fromEntries(Object.entries(componentPropSpecs(componentId, scene)).map(([name, spec]) => [name, spec.default]));
+  return propDefaults(componentPropSpecs(componentId, scene));
 }
 
 /** Which of a component's props set styles, and which: `{ barHeight: ['height'] }`. */
-export function componentStyleProps(componentId: string, scene: SceneLookup): Record<string, StyleProp[]> {
-  return Object.fromEntries(Object.entries(componentPropSpecs(componentId, scene)).flatMap(([name, spec]) => (spec.styles.length ? [[name, spec.styles]] : [])));
+export function componentStyleProps(specs: Readonly<Record<string, PropSpec>>): Record<string, StyleProp[]> {
+  return Object.fromEntries(Object.entries(specs).flatMap(([name, spec]) => (spec.styles.length ? [[name, spec.styles]] : [])));
 }
 
 /** Which of a component's props set attributes, and which: `{ current: ['aria-current'] }`. */
-export function componentAttributeProps(componentId: string, scene: SceneLookup): Record<string, string[]> {
-  return Object.fromEntries(Object.entries(componentPropSpecs(componentId, scene)).flatMap(([name, spec]) => (spec.attributes.length ? [[name, spec.attributes]] : [])));
+export function componentAttributeProps(specs: Readonly<Record<string, PropSpec>>): Record<string, string[]> {
+  return Object.fromEntries(Object.entries(specs).flatMap(([name, spec]) => (spec.attributes.length ? [[name, spec.attributes]] : [])));
 }
 
 /**
@@ -478,7 +483,7 @@ const stable = (value: unknown): string =>
  */
 export function matchInstance(layerId: string, componentId: string, scene: SceneLookup): InstanceMatch {
   const specs = componentPropSpecs(componentId, scene);
-  const defaults = componentProps(componentId, scene);
+  const defaults = propDefaults(specs);
   const props: Record<string, string> = {};
   const matched = new Set<string>();
   const droppedText: string[] = [];

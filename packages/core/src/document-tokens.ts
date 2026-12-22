@@ -241,15 +241,22 @@ export function withDocumentTokens(base: TokenSet, tokens: Readonly<Record<strin
   const entries = Object.entries(tokens);
   if (entries.length === 0) return base;
   const root: TokenGroup = { ...base.tokens };
+  // Groups already copied for this set, so a palette copies its group once, not once per token.
+  const own = new Set<unknown>();
   for (const [path, value] of entries) {
     const segments = path.split('.');
     let group = root;
     for (const key of segments.slice(0, -1)) {
       const child = group[key];
+      if (own.has(child)) {
+        group = child as TokenGroup;
+        continue;
+      }
       // Copy each group on the way down, so the base set is never changed.
       const copy: TokenGroup = child && typeof child === 'object' && !('$value' in child) ? { ...(child as TokenGroup) } : {};
       if (group === root && !copy.$type && GROUPS[key]) copy.$type = GROUPS[key].type;
       group[key] = copy;
+      own.add(copy);
       group = copy;
     }
     group[segments.at(-1)!] = { $value: value };
