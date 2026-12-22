@@ -305,6 +305,8 @@ const OUTLINE_TEXT = 60;
  * per read. One level fewer at a time, so a small document still comes back whole.
  */
 const OUTLINE_BUDGET = 24_000;
+/** The same for a read in full: enough for a detailed artboard, not for a large canvas (one of 1,000 layers was 290,000). */
+const FULL_BUDGET = 100_000;
 
 /** Finds a node, to read what an instance's component is. */
 type NodeLookup = { getNode(id: string): { tag: string } | undefined };
@@ -1006,7 +1008,7 @@ export function createMcpServer(
       inputSchema: {
         doc: docParam,
         rootId: z.string().optional().describe('Return only this node and its descendants'),
-        maxDepth: z.coerce.number().int().min(0).max(50).optional().describe('Levels below each root (default 12; an outline of a large canvas comes back shallower unless you pass it)'),
+        maxDepth: z.coerce.number().int().min(0).max(50).optional().describe('Levels below each root (default 12; a large canvas comes back shallower unless you pass it)'),
         detail: z.enum(['full', 'outline']).default('full').describe('"outline": structure and text only, no styles or attributes'),
         model: modelParam,
       },
@@ -1023,20 +1025,19 @@ export function createMcpServer(
         const used = rootId ? usedComponents(room.doc.getTree(rootId), (id) => (room.doc.has(id) ? room.doc.getTree(id) : [])) : undefined;
         const all = room.doc.getComponents().filter((c) => !used || used.has(c.id));
         const components = all.length ? { components: all } : {};
-        if (detail === 'outline') {
-          // Unindented: the outline exists to be small.
-          const trees = room.doc.getTree(rootId);
-          const read = (levels: number, note?: string) =>
-            JSON.stringify({ document: doc, ...(note && { note }), ...components, nodes: trees.map((t) => outline(t, levels, room.doc)) });
-          let levels = maxDepth;
-          let text = read(levels);
-          // Asked for a depth: it gets that depth. Otherwise a large canvas comes back as much as fits.
-          while (depth === undefined && text.length > OUTLINE_BUDGET && levels > 1) text = read(--levels);
-          // First, so it's read even if the rest is cut.
-          if (levels < maxDepth) text = read(levels, `Large canvas, so this outline stops ${levels} levels below each ${rootId ? 'root' : 'artboard'} (deeper layers are counted in childCount). To see one part all the way down, call get_canvas with its id as rootId and detail "outline".`);
-          return { content: [{ type: 'text', text }] };
-        }
-        return ok({ document: doc, ...components, nodes: room.doc.getTree(rootId).map((t) => compact(t, maxDepth, room.doc)) });
+        const outlined = detail === 'outline';
+        const [show, budget] = outlined ? [outline, OUTLINE_BUDGET] : [compact, FULL_BUDGET];
+        const trees = room.doc.getTree(rootId);
+        // Unindented: indenting made a full read of a large canvas more than twice as long.
+        const read = (levels: number, note?: string) =>
+          JSON.stringify({ document: doc, ...(note && { note }), ...components, nodes: trees.map((t) => show(t, levels, room.doc)) });
+        let levels = maxDepth;
+        let text = read(levels);
+        // Asked for a depth: it gets that depth. Otherwise a large canvas comes back as much as fits.
+        while (depth === undefined && text.length > budget && levels > 1) text = read(--levels);
+        // First, so it's read even if the rest is cut.
+        if (levels < maxDepth) text = read(levels, `Large canvas, so this ${outlined ? 'outline' : 'read'} stops ${levels} level${levels === 1 ? '' : 's'} below each ${rootId ? 'root' : 'artboard'} (deeper layers are counted in childCount). To see one part all the way down, call get_canvas with its id as rootId${outlined ? ' and detail "outline"' : ''}.`);
+        return { content: [{ type: 'text', text }] };
       } catch (err) {
         return fail((err as Error).message);
       }
