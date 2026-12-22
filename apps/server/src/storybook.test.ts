@@ -513,5 +513,56 @@ describe('Storybook bridge and MCP tools', () => {
       arguments: { doc: 'sb', id: boardCreated!.id },
     })) as { content: Array<{ type: string; data?: string }> };
     expect(shot.content.some((c) => c.type === 'image' && (c.data?.length ?? 0) > 1000)).toBe(true);
+
+    // Comma-separated multi-term query returns matches for all requested components in one call (without noisy tags).
+    const multi = (await client.callTool({
+      name: 'storybook_components',
+      arguments: { doc: 'sb', query: 'Button, Card' },
+    })) as { content: Array<{ text: string }> };
+    const multiJson = JSON.parse(multi.content[0]!.text) as { stories: Array<{ id: string; tags?: unknown }> };
+    expect(multiJson.stories.map((s) => s.id)).toEqual(
+      expect.arrayContaining(['components-button--primary', 'components-card--default', 'components-shadcncard--default']),
+    );
+    expect(multiJson.stories.every((s) => s.tags === undefined)).toBe(true);
   }, 30_000);
+
+  it('groups large Storybook indexes (> 60 stories) by component with defaultStoryId on bare browse', async () => {
+    const entries: Record<string, { id: string; title: string; name: string; type: string; tags: string[] }> = {};
+    for (let i = 1; i <= 35; i++) {
+      entries[`components-widget${i}--secondary`] = { id: `components-widget${i}--secondary`, title: `Components/Widget${i}`, name: 'Secondary', type: 'story', tags: ['dev'] };
+      entries[`components-widget${i}--default`] = { id: `components-widget${i}--default`, title: `Components/Widget${i}`, name: 'Default', type: 'story', tags: ['dev'] };
+    }
+    const bigSrv = createServer((req, res) => {
+      if (req.url === '/index.json') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return void res.end(JSON.stringify({ v: 5, entries }));
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((r) => bigSrv.listen(0, '127.0.0.1', r));
+    const bigUrl = `http://127.0.0.1:${(bigSrv.address() as AddressInfo).port}`;
+    try {
+      const res = (await client.callTool({
+        name: 'storybook_components',
+        arguments: { doc: 'sb-big', url: bigUrl },
+      })) as { content: Array<{ text: string }> };
+      const data = JSON.parse(res.content[0]!.text) as {
+        total: number;
+        componentCount: number;
+        components: Array<{ title: string; defaultStoryId: string; stories: number }>;
+        stories?: unknown;
+      };
+      expect(data.total).toBe(70);
+      expect(data.componentCount).toBe(35);
+      expect(data.stories).toBeUndefined();
+      expect(data.components[0]).toEqual({ title: 'Components/Widget1', defaultStoryId: 'components-widget1--default', stories: 2 });
+      expect(data.components.find((c) => c.title === 'Components/Widget35')).toEqual({
+        title: 'Components/Widget35',
+        defaultStoryId: 'components-widget35--default',
+        stories: 2,
+      });
+    } finally {
+      await new Promise<void>((r) => bigSrv.close(() => r()));
+    }
+  });
 });

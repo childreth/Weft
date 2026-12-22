@@ -2002,7 +2002,10 @@ export function createMcpServer(
       inputSchema: {
         doc: docParam,
         url: z.string().optional().describe('Storybook server URL (e.g. "http://localhost:6006"); saved on the document when given'),
-        query: z.string().optional().describe('Filter stories by title, name, or id (substring match)'),
+        query: z
+          .string()
+          .optional()
+          .describe('Filter stories by title, name, or id (substring match; supports comma-separated terms like "Button, Tag, Tile")'),
         storyId: z.string().optional().describe('Inspect one story id to get its argTypes, default args, and initial 2× snapshot'),
         model: modelParam,
       },
@@ -2048,18 +2051,56 @@ export function createMcpServer(
             },
           });
         }
-        const q = query?.trim().toLowerCase() ?? '';
-        const matches = q
-          ? index.stories.filter((s) => s.title.toLowerCase().includes(q) || s.name.toLowerCase().includes(q) || s.id.toLowerCase().includes(q))
+        const rawQ = query?.trim() ?? '';
+        const terms = rawQ
+          .split(',')
+          .map((t) => t.trim().toLowerCase())
+          .filter(Boolean);
+        const brief = (s: { id: string; title: string; name: string }) => ({ id: s.id, title: s.title, name: s.name });
+        const pickDefaultStory = (list: Array<{ id: string; name: string }>) =>
+          (list.find((s) => /^(default|primary|basic|playground)$/i.test(s.name.trim())) ?? list[0])!.id;
+        const groupedComponents = () => {
+          const byTitle = new Map<string, Array<{ id: string; name: string }>>();
+          for (const s of index.stories) {
+            const list = byTitle.get(s.title) ?? [];
+            list.push({ id: s.id, name: s.name });
+            byTitle.set(s.title, list);
+          }
+          return [...byTitle.entries()].map(([title, list]) => ({
+            title,
+            defaultStoryId: pickDefaultStory(list),
+            stories: list.length,
+          }));
+        };
+        const hint =
+          'Pick only the 2-5 components you need, inspect their storyId (or search multiple at once with comma-separated query like "Button, Tag, Tile"), then build with create_nodes — do not browse the whole catalog. Set styles.width ("100%" or "360px") for full-width components.';
+
+        if (terms.length === 0 && index.stories.length > 60) {
+          const components = groupedComponents();
+          return ok({
+            url: index.url,
+            total: index.stories.length,
+            componentCount: components.length,
+            components,
+            hint,
+          });
+        }
+
+        const matches = terms.length
+          ? index.stories.filter((s) => {
+              const title = s.title.toLowerCase();
+              const name = s.name.toLowerCase();
+              const id = s.id.toLowerCase();
+              return terms.some((t) => title.includes(t) || name.includes(t) || id.includes(t));
+            })
           : index.stories;
-        const components = [...new Set(index.stories.map((s) => s.title))];
         return ok({
           url: index.url,
           total: index.stories.length,
           shown: Math.min(matches.length, 60),
-          stories: matches.slice(0, 60),
-          ...(matches.length === 0 || matches.length > 60 ? { components } : {}),
-          hint: 'Call storybook_components with a storyId to inspect its argTypes/default args, then create_nodes with {"storybook": {"storyId": "...", "args": {...}}}. Set styles.width ("100%" or "360px") to render a full-width component snapshot.',
+          stories: matches.slice(0, 60).map(brief),
+          ...(matches.length === 0 ? { components: groupedComponents().map((c) => c.title) } : {}),
+          hint,
         });
       } catch (err) {
         return fail((err as Error).message);
