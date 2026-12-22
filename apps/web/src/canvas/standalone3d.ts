@@ -1,5 +1,6 @@
 import { hasAnimatedParts, hasExplodableParts, parseCameraOrbit, parseScene3D, type ViewPreset3D } from '@weft/core';
-import { buildWeft3DScene, initialOrbit, type OrbitState } from './threeEngine';
+import { initialOrbit, type OrbitState } from './orbit';
+import { buildWeft3DScene } from './threeEngine';
 
 /**
  * Standalone browser runtime for exported artboards and headless Playwright
@@ -164,11 +165,16 @@ async function hydrateElement(el: HTMLElement): Promise<void> {
 
   let raf = 0;
   let last = performance.now();
+  // Scrolled out of view, it holds still instead of drawing frames nobody sees.
+  let visible = true;
+  new IntersectionObserver((entries) => (visible = entries.at(-1)!.isIntersecting)).observe(el);
   const loop = (now: number) => {
     if (!animating) return;
-    elapsed += Math.min(0.1, (now - last) / 1000);
+    if (visible) {
+      elapsed += Math.min(0.1, (now - last) / 1000);
+      render();
+    }
     last = now;
-    render();
     raf = requestAnimationFrame(loop);
   };
 

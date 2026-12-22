@@ -25,9 +25,12 @@ const nameAlternation = (names: readonly string[]) =>
 
 const usePattern = (names: readonly string[]) => new RegExp(`(var\\(--color-|\\{color\\.)(${nameAlternation(names)})(?![\\w-])`, 'g');
 
-/** Whether a style or token value refers to an old name (`var(--color-text)`, `{color.text}`). */
-export function usesLegacyColor(value: string, names: readonly string[] = Object.keys(LEGACY_COLOR_ROLES)): boolean {
-  return names.length > 0 && usePattern(names).test(value);
+// Built once: the editor asks this of every style value in the document, after every edit.
+const ANY_USE = new RegExp(usePattern(Object.keys(LEGACY_COLOR_ROLES)).source);
+
+/** Whether a style or token value refers to an old name (`var(--color-text)`, `{color.text}`): any of them, or one of `names`. */
+export function usesLegacyColor(value: string, names?: readonly string[]): boolean {
+  return (names ? usePattern(names) : ANY_USE).test(value);
 }
 
 /** `value` with references to the given old names pointed at their roles. */

@@ -1,4 +1,4 @@
-import { createElement, memo, useLayoutEffect, useMemo, useRef, type CSSProperties, type ReactElement } from 'react';
+import { createElement, memo, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type CSSProperties, type ReactElement } from 'react';
 import { VOID_TAGS, defaultSlotName, instanceTree, storybookSlots, type SceneLookup, type SceneNode, type SceneTree } from '@weft/core';
 import { displaySrc } from '../editor/assets';
 import { doc, history, run, scene, useChildren, useComponentVersion, useNode, useSlotVersion } from '../editor/editor';
@@ -272,14 +272,30 @@ function SlottedStorybookView({ node, childIds, props }: { node: SceneNode; chil
   );
 }
 
-export const NodeView = memo(function NodeView({ id, isRoot = false, slotAttr }: { id: string; isRoot?: boolean; slotAttr?: string }) {
+const subscribeNever = () => () => {};
+const subscribeSceneAndEditor = (listener: () => void) => {
+  const offScene = scene.subscribe(listener);
+  const offEditor = useEditor.subscribe(listener);
+  return () => {
+    offScene();
+    offEditor();
+  };
+};
+
+/** Whether `id` holds the selection: changes when the selection does, or when a selected layer moves in or out. */
+function useHoldsSelection(id: string, enabled: boolean): boolean {
+  return useSyncExternalStore(enabled ? subscribeSceneAndEditor : subscribeNever, () => enabled && holdsSelection(id, useEditor.getState().selection));
+}
+
+// Named apart from the constant: inside a function called NodeView, <NodeView> would be that function, without the memo.
+export const NodeView = memo(function NodeViewContent({ id, isRoot = false, slotAttr }: { id: string; isRoot?: boolean; slotAttr?: string }) {
   const node = useNode(id);
   const childIds = useChildren(id);
   const editing = useEditor((s) => s.editingTextId === id);
   const preview = useEditor((s) => (s.statePreview?.id === id ? s.statePreview.state : undefined));
   // A popover, dialog or details shows its content while it or a layer inside is selected, so it can be edited.
   const revealable = !!node && isRevealable(node.tag, node.attributes);
-  const revealed = useEditor((s) => revealable && holdsSelection(id, s.selection));
+  const revealed = useHoldsSelection(id, revealable);
   if (!node) return null;
 
   const props: Record<string, unknown> = {

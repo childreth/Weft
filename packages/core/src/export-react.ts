@@ -578,10 +578,7 @@ export function exportReactCode(doc: GridDocument, nodeId: string, options: Reac
   const tree = doc.getTree(nodeId)[0];
   if (!tree) throw new GridError(`Node ${nodeId} not found`);
 
-  const scene: SceneLookup = {
-    node: (id) => doc.getNode(id),
-    children: (id) => doc.getChildren(id).map((n) => n.id),
-  };
+  const scene = doc.scene();
 
   // Allocate unique PascalCase names for the entry component and every referenced Weft component.
   const usedCompNames = new Set<string>();

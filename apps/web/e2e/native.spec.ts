@@ -109,3 +109,20 @@ test('native behaviors: edit mode reveals and stays inert; interact mode runs th
   await expect(el(ids.select)).toHaveValue('m');
   await expect(el(ids.notes)).toHaveValue('First line');
 });
+
+test('moving the selected layer into a closed popover, however deep, reveals it', async ({ page }) => {
+  const ids = await open(page);
+  const el = (id: string) => page.locator(`[data-testid="artboard-${ids.board}"]`).locator(`[data-gf-id="${id}"]`);
+  const group = await page.evaluate(({ menu, menuButton }) => {
+    const { doc, editor } = window.weft;
+    const inner = doc.createNode({ type: 'frame', parentId: menu, name: 'Group' });
+    editor.getState().select([menuButton]);
+    return inner;
+  }, ids);
+  await expect(el(ids.menu)).toBeHidden();
+  // The selection stays the same; only where the layer is changes.
+  await page.evaluate(({ id, to }) => window.weft.doc.moveNode(id, to), { id: ids.menuButton, to: group });
+  await expect(el(ids.menu)).toBeVisible();
+  await page.evaluate(({ id, to }) => window.weft.doc.moveNode(id, to), { id: ids.menuButton, to: ids.board });
+  await expect(el(ids.menu)).toBeHidden();
+});

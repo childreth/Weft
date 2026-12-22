@@ -189,6 +189,10 @@ CI (`.github/workflows/ci.yml`) runs the typecheck and unit tests on Linux and t
 
 ## Changelog
 
+- **2026-12-21:** Faster documents, canvas and startup, with no change to what's drawn or saved:
+  - `GridDocument` keeps an index of each layer's children, so commands and reads no longer scan the whole document. Large copies, imports and deletes grow with their own size instead of quadratically, and `get_layout` with descendants no longer holds up the server.
+  - Editing a container redraws only that layer on the canvas and in Layers, not everything inside it.
+  - Three.js loads with the first 3D viewport instead of with the editor (about half its JavaScript). Animated viewports pause while off screen, in exported pages too, and share one drawing buffer without reallocating it every frame.
 - **2026-12-17:** React/TSX + CSS Modules component code export across core, MCP, and the editor:
   - New `exportReactCode` in `packages/core/src/export-react.ts` exports any artboard, Weft component, or frame into multi-file React/TypeScript (`.tsx`) + semantic camelCase CSS Modules (`.module.css` with `@media` breakpoints and `:hover`/`:focus-visible`/`:active` states) + `tokens.css` (`:root` + used `[data-theme]` blocks + Google Fonts `@import`).
   - Weft components export with typed `Props` interfaces, default parameter values, bound text/style/attribute props, and `children`/named `React.ReactNode` slots; instances emit real `<Component ... />` calls instead of flattened HTML; Storybook layers emit real component imports (customizable via `storybookImports`) and JSX tags with their `args`, `children`, and named slot props (`footer={...}`).

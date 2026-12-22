@@ -159,7 +159,8 @@ function RenameInput({ node, onDone }: { node: SceneNode; onDone: () => void }) 
   );
 }
 
-const LayerRow = memo(function LayerRow({ id, depth }: { id: string; depth: number }) {
+// Named apart from the constant: inside a function called LayerRow, <LayerRow> would be that function, without the memo.
+const LayerRow = memo(function LayerRowContent({ id, depth }: { id: string; depth: number }) {
   const node = useNode(id);
   // An instance is drawn as its component's element, whatever tag it stores itself.
   const component = useNode(node?.instance?.component ?? '');
