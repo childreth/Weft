@@ -182,3 +182,17 @@ test('⌘0 zooms to 100% centred on the selection; ⇧2 fits any selected layer'
   expect(await page.evaluate(() => window.weft.editor.getState().camera.zoom)).toBeGreaterThan(1);
   await page.screenshot({ path: 'test-results/m3-zoom-selection.png' });
 });
+
+test("text with no size of its own takes the browser's, as an exported page does, not the editor's", async ({ page, context }) => {
+  await page.goto('/?ephemeral');
+  await page.waitForFunction(() => window.weft?.scene.nodes.size > 0);
+  const id = await page.evaluate(() => {
+    const { doc } = window.weft;
+    const board = doc.createNode({ type: 'frame', name: 'Plain', frame: { x: 2000, y: 0, width: 400, height: 200 } });
+    return doc.createNode({ type: 'text', tag: 'p', parentId: board, text: 'No size set' });
+  });
+  const type = (el: Element) => [getComputedStyle(el).fontSize, getComputedStyle(el).lineHeight];
+  const plain = await context.newPage();
+  await plain.setContent('<!doctype html><p>No size set</p>');
+  expect(await page.locator(`[data-gf-id="${id}"]`).evaluate(type)).toEqual(await plain.locator('p').evaluate(type));
+});
