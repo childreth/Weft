@@ -189,8 +189,7 @@ CI (`.github/workflows/ci.yml`) runs the typecheck and unit tests on Linux and t
 
 ## Changelog
 
-- **2026-12-22** Live 3D scenes support twisted airfoils, studio reflections and ambient occlusion in the editor, screenshots and offline exports.
-
+- **2026-12-22:** Live 3D scenes support twisted airfoils, studio reflections and ambient occlusion in the editor, screenshots and offline exports.
 - **2026-12-22:** Smaller canvas reads and faster opening for large documents. `get_canvas` in full is no longer indented, and like an outline it stops a level higher at a time until it fits (100,000 characters), with a note first saying how to read one part all the way down; passing `maxDepth` still returns that depth. The Layers panel skips laying out rows that are scrolled out of view.
 - **2026-12-22:** The editor's own text is IBM Plex Sans, with Plex Mono for tags, ids and style values (`apps/web/src/fonts`, SIL Open Font License). The files are bundled, so it works offline, and named `Weft UI` so designs that use IBM Plex still get the document's font. Artboards and exports are unchanged.
 - **2026-12-22:** Storybook components no longer restyle the editor. A stylesheet that couldn't be read when a component was captured was imported whole into the editor's page, for its fonts; IBM's `plex.css` also has a reset and body styles, so opening a document with Carbon components turned Weft's own toolbar and panels into 16px IBM Plex Sans. Only font and custom-property rules are taken from such a stylesheet now. Text that sets no size or line height also shows on the canvas as it does in screenshots and exports (16px): it was taking the editor's own 12px.
