@@ -1,4 +1,5 @@
-import { ASSET_TYPES, GridError, IMAGE_TYPES, exportArtboardHTML, flattenTree, readWeftFile, type AssetExt } from '@weft/core';
+import { ASSET_TYPES, GridError, IMAGE_TYPES, exportArtboardHTML, flattenTree, loadStorybookFonts, readWeftFile, storybookGlobals, type AssetExt } from '@weft/core';
+import { fetchStylesheet } from '../canvas/storybookGlobals';
 import { HTTP_URL, collectAssets, imageFiles, insertImages, storeAssets } from './assets';
 import { imageTarget } from './clipboard';
 import { doc, docName, run } from './editor';
@@ -101,6 +102,7 @@ export async function exportArtboard(id: string) {
     runtimeUrl = await runtimeDataUrl();
     if (!runtimeUrl) return void run(() => { throw new GridError("Couldn't load the 3D runtime from the Weft server, so this page's 3D models wouldn't draw. Is the server running?"); });
   }
-  const html = run(() => exportArtboardHTML(doc, id, { assetUrl, runtimeUrl }));
+  const storybookFonts = await loadStorybookFonts(storybookGlobals(doc, id), fetchStylesheet);
+  const html = run(() => exportArtboardHTML(doc, id, { assetUrl, runtimeUrl, storybookFonts }));
   if (html) download(`${fileName(doc.getNode(id)?.name ?? 'artboard')}.html`, html, 'text/html');
 }

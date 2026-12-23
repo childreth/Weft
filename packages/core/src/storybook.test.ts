@@ -4,10 +4,12 @@ import {
   assetNamesIn,
   encodeStorybookArgs,
   exportArtboardHTML,
+  loadStorybookFonts,
   mergeStorybookGlobalCss,
   sanitizeStorybookCss,
   sanitizeStorybookHtml,
   storybookIframeUrl,
+  storybookPageCss,
   storybookUrlIssue,
 } from './index';
 
@@ -129,7 +131,10 @@ describe('storybook components in core', () => {
     expect(exported).toContain('<template shadowrootmode="open">');
     expect(exported).toContain('<div class="weft-sb-root"><input placeholder="Email" /></div>');
     expect(exported).toContain('.weft-sb-root > * { width: 100% !important');
-    expect(exported.indexOf('@import url("https://fonts.example/g.css");')).toBeLessThan(exported.indexOf('@property --tw-ring'));
+    expect(exported).toContain('@property --tw-ring { syntax: "*"; inherits: false; }');
+    expect(exported).not.toContain('@import');
+    const face = '@font-face { font-family: "G"; }';
+    expect(exportArtboardHTML(doc, board, { storybookFonts: new Map([['https://fonts.example/g.css', face]]) })).toContain(face);
 
     doc.updateNode(id, { storybook: { live: true } });
     expect(doc.getNode(id)!.storybook!.live).toBe(true);
@@ -193,5 +198,54 @@ describe('storybook components in core', () => {
     restored.loadSnapshot(snap);
     expect(restored.getNode(cardId)!.storybook!.snapshot!.slots).toEqual(['children', 'footer']);
     expect(restored.getChildren(cardId).map((k) => k.slot)).toEqual([undefined, 'footer']);
+  });
+});
+
+describe('page CSS of captured components', () => {
+  const load = (sheets: Record<string, string>) => async (url: string) => (url in sheets ? { css: sheets[url]!, url } : null);
+  const from = async (css: string) => (await loadStorybookFonts(['@import url("https://kit.example/a/all.css");'], load({ 'https://kit.example/a/all.css': css }))).get('https://kit.example/a/all.css');
+
+  it('takes only font and property rules from an imported stylesheet, with absolute URLs', async () => {
+    const css = await from(`@charset "utf-8"; /* @font-face { font-family: "Commented"; } */
+      html, body { font: inherit; line-height: 1 } .a { color: red; .b { color: blue } }
+      @font-face{font-family:Kit;src:url(../kit.woff2) format("woff2"),url(data:font/woff2;base64,AA==)}
+      @layer base { @font-face { font-family: "Layered"; src: url('l.woff2'); } p { margin: 0 } }
+      @media print { @font-face { font-family: "Print"; } body { color: red } } @media screen { body { color: red } }
+      @property --kit { syntax: "*"; inherits: false; }`);
+    expect(css!.split('\n')).toEqual([
+      '@font-face { font-family:Kit;src:url("https://kit.example/kit.woff2") format("woff2"),url(data:font/woff2;base64,AA==) }',
+      '@font-face { font-family: "Layered"; src: url("https://kit.example/a/l.woff2"); }',
+      '@media print { @font-face { font-family: "Print"; } }',
+      '@property --kit { syntax: "*"; inherits: false; }',
+    ]);
+  });
+
+  it("isn't fooled by braces, comments or line breaks in strings", async () => {
+    expect(await from('.a::before { content: "} @font-face { font-family: X; }"; } .b { background: url(}@font-face{}); } .c\\{ { color: red }')).toBe('');
+    // The browser ends an unclosed string at the line break, so the block ends there too.
+    expect(await from('@font-face { font-family: "Open\n } body { color: red } "" }')).toBe('@font-face { font-family: "Open }');
+  });
+
+  it('follows imports a few levels, even in a circle', async () => {
+    const sheets = {
+      'https://kit.example/1.css': "@import '2.css'; @font-face { font-family: One; }",
+      'https://kit.example/2.css': '@import url(1.css); @import "gone.css"; @font-face { font-family: Two; }',
+    };
+    const fonts = await loadStorybookFonts(['@import "https://kit.example/1.css";', undefined], load(sheets));
+    expect([...fonts.keys()]).toEqual(['https://kit.example/1.css']);
+    expect(fonts.get('https://kit.example/1.css')).toMatch(/Two.*\n.*One/);
+  });
+
+  it('writes each rule once, links Google Fonts, and names a stylesheet it has no fonts for', () => {
+    const google = '@import url("https://fonts.googleapis.com/css2?family=Geist:wght@0,400;0,700&display=swap");';
+    const css = storybookPageCss([
+      '@property --x { syntax: "*"; inherits: false; }\nbody { color: red; }',
+      `@property --x { syntax: "*"; inherits: false; }\n${google}\n@import url("https://kit.example/*/</style>.css");`,
+    ]);
+    expect(css.split('\n')).toEqual([
+      google,
+      '@property --x { syntax: "*"; inherits: false; }',
+      "/* Fonts left out, this stylesheet couldn't be read: https://kit.example/*%2F%3C/style%3E.css */",
+    ]);
   });
 });

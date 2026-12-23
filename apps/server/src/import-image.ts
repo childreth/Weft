@@ -30,6 +30,7 @@ export interface ImportedImage {
 
 const MAX_REDIRECTS = 5;
 const TIMEOUT_MS = 15_000;
+const MAX_STYLESHEET_BYTES = 2 * 1024 * 1024;
 const NOT_PUBLIC = 'Only images on the public internet can be imported: that address is on this machine or a private network';
 
 const reserved = new BlockList();
@@ -96,46 +97,50 @@ export class ImageImporter {
   }
 
   async import(source: string, signal?: AbortSignal): Promise<ImportedImage> {
-    const timeout = AbortSignal.timeout(TIMEOUT_MS);
-    const abort = signal ? AbortSignal.any([signal, timeout]) : timeout;
-    let url = this.parse(source);
-    for (let hop = 0; ; hop++) {
-      let res: Fetched;
-      try {
-        res = await this.get(url, abort);
-      } catch (err) {
-        if (err instanceof ImportError) throw err;
-        if (timeout.aborted) throw new ImportError(`${url.hostname} didn't answer within ${TIMEOUT_MS / 1000} seconds`);
-        throw new ImportError(`Couldn't reach ${url.hostname} (${(err as NodeJS.ErrnoException).code ?? (err as Error).message}). Check the URL, or the network may be offline`);
-      }
-      if (res.status >= 300 && res.status < 400 && res.location) {
-        if (hop === MAX_REDIRECTS) throw new ImportError('Too many redirects');
-        url = this.parse(new URL(res.location, url).href);
-        continue;
-      }
-      if (res.status !== 200) throw new ImportError(`${url.hostname} answered ${res.status} for that URL`);
-      try {
-        const stored = this.assets.put(res.body);
-        const size = imageSize(res.body);
-        return { src: assetRef(stored.name), type: stored.type, bytes: stored.bytes, ...(size ?? {}) };
-      } catch (err) {
-        if (!(err instanceof AssetError)) throw err;
-        const got = res.contentType ? ` The URL returned ${res.contentType.split(';')[0]}` : '';
-        const page = /html/i.test(res.contentType) ? ': a web page, not an image file. Use the address of the image itself' : '';
-        throw new ImportError(`${err.message}.${got}${page}`);
-      }
+    const res = await this.download(source, signal);
+    try {
+      const stored = this.assets.put(res.body);
+      const size = imageSize(res.body);
+      return { src: assetRef(stored.name), type: stored.type, bytes: stored.bytes, ...(size ?? {}) };
+    } catch (err) {
+      if (!(err instanceof AssetError)) throw err;
+      const got = res.contentType ? ` The URL returned ${res.contentType.split(';')[0]}` : '';
+      const page = /html/i.test(res.contentType) ? ': a web page, not an image file. Use the address of the image itself' : '';
+      throw new ImportError(`${err.message}.${got}${page}`);
     }
   }
 
   /** Fetches a binary glTF 2.0 (`.glb`) 3D model from a public http(s) URL into the asset store. */
   async importModel(source: string, signal?: AbortSignal): Promise<{ src: string; type: string; bytes: number }> {
+    const res = await this.download(source, signal, MAX_MODEL_BYTES, Object.values(MODEL_TYPES).join(', '));
+    if (!sniffModel(res.body)) {
+      const got = res.contentType ? ` The URL returned ${res.contentType.split(';')[0]}` : '';
+      throw new ImportError(`Not a valid binary glTF 2.0 (.glb) model.${got}`);
+    }
+    try {
+      const stored = this.assets.put(res.body);
+      return { src: assetRef(stored.name), type: stored.type, bytes: stored.bytes };
+    } catch (err) {
+      if (err instanceof AssetError) throw new ImportError(err.message);
+      throw err;
+    }
+  }
+
+  /** A stylesheet a document's Storybook components import: the document chose its URL, so it's fetched under the same rules. */
+  async stylesheet(source: string): Promise<{ css: string; url: string }> {
+    const res = await this.download(source, undefined, MAX_STYLESHEET_BYTES, 'text/css');
+    return { css: res.body.toString('utf8'), url: res.url };
+  }
+
+  /** Gets a public URL, checking every redirect; `url` is where it ended up. */
+  private async download(source: string, signal?: AbortSignal, maxBytes?: number, accept?: string): Promise<Fetched & { url: string }> {
     const timeout = AbortSignal.timeout(TIMEOUT_MS);
     const abort = signal ? AbortSignal.any([signal, timeout]) : timeout;
     let url = this.parse(source);
     for (let hop = 0; ; hop++) {
       let res: Fetched;
       try {
-        res = await this.get(url, abort, MAX_MODEL_BYTES, Object.values(MODEL_TYPES).join(', '));
+        res = await this.get(url, abort, maxBytes, accept);
       } catch (err) {
         if (err instanceof ImportError) throw err;
         if (timeout.aborted) throw new ImportError(`${url.hostname} didn't answer within ${TIMEOUT_MS / 1000} seconds`);
@@ -147,17 +152,7 @@ export class ImageImporter {
         continue;
       }
       if (res.status !== 200) throw new ImportError(`${url.hostname} answered ${res.status} for that URL`);
-      if (!sniffModel(res.body)) {
-        const got = res.contentType ? ` The URL returned ${res.contentType.split(';')[0]}` : '';
-        throw new ImportError(`Not a valid binary glTF 2.0 (.glb) model.${got}`);
-      }
-      try {
-        const stored = this.assets.put(res.body);
-        return { src: assetRef(stored.name), type: stored.type, bytes: stored.bytes };
-      } catch (err) {
-        if (err instanceof AssetError) throw new ImportError(err.message);
-        throw err;
-      }
+      return { ...res, url: url.href };
     }
   }
 

@@ -41,7 +41,9 @@ import {
   legacyColorRole,
   modeChangedVars,
   readWeftFile,
+  loadStorybookFonts,
   mergeStorybookRef,
+  storybookGlobals,
   type SchemeVariant,
   type ArtboardFrame,
   type BreakpointStyles,
@@ -1816,7 +1818,8 @@ export function createMcpServer(
         const targetId = id ?? room.doc.getChildren(null)[0]?.id;
         if (!targetId) return fail('This document has no artboards');
         agent.look([targetId], `Exporting ${nameOf(room, targetId)}`);
-        return { content: [{ type: 'text', text: exportArtboardHTML(room.doc, targetId) }] };
+        const storybookFonts = await loadStorybookFonts(storybookGlobals(room.doc, targetId), (url) => services.images.stylesheet(url));
+        return { content: [{ type: 'text', text: exportArtboardHTML(room.doc, targetId, { storybookFonts }) }] };
       } catch (err) {
         if (err instanceof GridError) return fail(err.message);
         throw err;

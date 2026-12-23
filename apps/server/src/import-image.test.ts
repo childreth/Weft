@@ -34,6 +34,8 @@ beforeAll(async () => {
     if (path === '/to-private') return void res.writeHead(302, { location: 'http://127.0.0.2:9/secret.png' }).end();
     if (path === '/loop') return void res.writeHead(302, { location: '/loop' }).end();
     if (path === '/page') return void res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end('<html><img src="photo.png"></html>');
+    if (path === '/kit') return void res.writeHead(302, { location: '/css/kit.css' }).end();
+    if (path === '/css/kit.css') return void res.writeHead(200, { 'content-type': 'text/css' }).end('body { line-height: 1; } @font-face { font-family: Kit; src: url(kit.woff2); }');
     if (path === '/huge') {
       // Says nothing about its length, then keeps sending.
       res.writeHead(200, { 'content-type': 'image/png' });
@@ -161,5 +163,18 @@ describe('import_image tool', () => {
     const res = await call({ url: `${base}/page` });
     expect(res.isError).toBe(true);
     expect(res.text).toContain('a web page, not an image file');
+  });
+
+  it('export_html takes only the fonts from stylesheets Storybook components import, and never fetches private ones', async () => {
+    const doc = server.rooms.get('kit').doc;
+    const board = doc.createNode({ type: 'frame', name: 'Kit', frame: { x: 0, y: 0, width: 400, height: 300 } });
+    const css = ['/kit', '/to-private'].map((path) => `@import url("${base}${path}");`).join('\n');
+    const snapshot = { src: `asset:${'a'.repeat(64)}.png`, width: 80, height: 30, html: '<button>Buy</button>', css: ':host { font-family: Kit; }', globalCss: css };
+    doc.createNode({ type: 'frame', name: 'Button', parentId: board, storybook: { storyId: 'kit--button', args: {}, snapshot } });
+    const res = (await client.callTool({ name: 'export_html', arguments: { doc: 'kit', id: board } })) as { content: Array<{ text: string }> };
+    const html = res.content[0]!.text;
+    expect(html).toContain(`@font-face { font-family: Kit; src: url("${base}/css/kit.woff2"); }`);
+    expect(html).toContain(`couldn't be read: ${base}/to-private */`);
+    expect(html).not.toMatch(/@import|body \{ line-height: 1/);
   });
 });

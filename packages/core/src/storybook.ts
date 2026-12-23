@@ -119,7 +119,8 @@ export function sanitizeStorybookCss(raw: string): string {
 
 /**
  * Deduplicates and merges document-level Storybook CSS (`@import`, `@font-face`, `@property`),
- * always placing `@import` statements first as required by CSS syntax.
+ * always placing `@import` statements first as required by CSS syntax. This is what a snapshot
+ * stores; a page gets `storybookPageCss`, never the imports themselves.
  */
 export function mergeStorybookGlobalCss(chunks: Iterable<string | undefined>): string {
   const imports = new Set<string>();
@@ -135,6 +136,116 @@ export function mergeStorybookGlobalCss(chunks: Iterable<string | undefined>): s
     }
   }
   return [...imports, ...other].join('\n');
+}
+
+/**
+ * CSS a captured component needs in the page itself: `@font-face` and `@property` are
+ * ignored inside shadow roots. A capture also names the stylesheets it couldn't read, as
+ * `@import`. Those can hold anything (IBM's plex.css starts with a reset and body styles),
+ * and imported whole they restyle the page around the component. So each is read, and only
+ * its font and property rules are used.
+ */
+const IMPORT_URL = /^@import\s+(?:url\(\s*)?(?:"([^"]+)"|'([^']+)'|([^\s"');]+))/i;
+/** A stylesheet that imports others (a font list, usually) is followed this far, and to this many in all. */
+const MAX_IMPORT_DEPTH = 3;
+const MAX_IMPORTED_SHEETS = 20;
+
+/** Reads a stylesheet: its text and the address it came from in the end, or null if it can't be had. */
+export type LoadStylesheet = (url: string) => Promise<{ css: string; url: string } | null>;
+
+/** Strings, `url()` and escapes are single tokens, so what's in them isn't read as CSS. A string ends at a line break, as in browsers. */
+const CSS_TOKEN = /"(?:\\[\s\S]|[^"\\\n])*"?|'(?:\\[\s\S]|[^'\\\n])*'?|url\(\s*(?!["'\s])(?:\\[\s\S]|[^)\\])*\)?|\/\*[\s\S]*?(?:\*\/|$)|\\[\s\S]|[{};]/gi;
+
+function cssRules(css: string): { prelude: string; body?: string }[] {
+  const rules: { prelude: string; body?: string }[] = [];
+  let depth = 0;
+  let start = 0;
+  let open = 0;
+  for (const { 0: token, index } of css.matchAll(CSS_TOKEN)) {
+    if (token === '{') {
+      if (depth++ === 0) open = index;
+    } else if (token === '}') {
+      if (depth > 0 && --depth > 0) continue;
+      if (open >= start) rules.push({ prelude: css.slice(start, open).trim(), body: css.slice(open + 1, index).trim() });
+      start = index + 1;
+    } else if (token === ';' && depth === 0) {
+      rules.push({ prelude: css.slice(start, index).trim() });
+      start = index + 1;
+    }
+  }
+  return rules;
+}
+
+function httpUrl(ref: string, base?: string): string | null {
+  try {
+    const url = new URL(ref, base);
+    return /^https?:$/.test(url.protocol) ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The font and property rules in a stylesheet, and the stylesheets it imports; URLs are made absolute against `base`. */
+function pageRules(css: string, base?: string): { imports: string[]; rules: string[] } {
+  const imports: string[] = [];
+  const keep = (text: string): string[] =>
+    cssRules(text).flatMap(({ prelude, body }) => {
+      const name = /^@([\w-]+)/.exec(prelude)?.[1]?.toLowerCase();
+      if (body === undefined) {
+        const ref = name === 'import' ? IMPORT_URL.exec(prelude) : null;
+        const url = ref && httpUrl(ref[1] ?? ref[2] ?? ref[3]!, base);
+        if (url) imports.push(url);
+        return [];
+      }
+      if (name === 'font-face' || name === 'property') {
+        const absolute = body.replace(/url\(\s*(["']?)([^"')]+)\1\s*\)/gi, (all, _quote, ref: string) => {
+          const url = httpUrl(ref.trim(), base);
+          return url ? `url("${url}")` : all;
+        });
+        return [`${prelude} { ${absolute} }`];
+      }
+      if (name === 'layer') return keep(body);
+      if (name !== 'media' && name !== 'supports') return [];
+      const inner = keep(body);
+      return inner.length ? [`${prelude} { ${inner.join(' ')} }`] : [];
+    });
+  const rules = keep(css.replace(CSS_TOKEN, (token) => (token.startsWith('/*') ? ' ' : token)));
+  return { imports, rules };
+}
+
+/** Google's stylesheets hold only font faces, picked for the browser that asks: they stay linked. */
+const isFontService = (url: string) => new URL(url).host === 'fonts.googleapis.com';
+
+/** The font and property rules of every stylesheet `chunks` import, by URL. One that can't be read is left out. */
+export async function loadStorybookFonts(chunks: Iterable<string | undefined>, load: LoadStylesheet): Promise<Map<string, string>> {
+  const urls = new Set([...chunks].flatMap((chunk) => (chunk ? pageRules(chunk).imports : [])));
+  let left = MAX_IMPORTED_SHEETS;
+  const read = async (url: string, depth: number): Promise<string | null> => {
+    if (left-- <= 0) return null;
+    const sheet = await load(url).catch(() => null);
+    if (!sheet) return null;
+    const { imports, rules } = pageRules(sheet.css, sheet.url);
+    const nested = depth < MAX_IMPORT_DEPTH ? await Promise.all(imports.map((u) => read(u, depth + 1))) : [];
+    return [...nested, ...rules].filter(Boolean).join('\n');
+  };
+  const found = await Promise.all([...urls].filter((url) => !isFontService(url)).map(async (url) => [url, await read(url, 1)] as const));
+  return new Map(found.filter((entry): entry is [string, string] => entry[1] !== null));
+}
+
+/** The page's CSS for captured components, each rule once: `fonts` (from `loadStorybookFonts`) stands in for the stylesheets they import. */
+export function storybookPageCss(chunks: Iterable<string | undefined>, fonts: ReadonlyMap<string, string> = new Map()): string {
+  const links = new Set<string>();
+  const rules = new Set<string>();
+  for (const chunk of chunks) {
+    if (!chunk) continue;
+    const page = pageRules(chunk);
+    for (const url of page.imports) {
+      if (isFontService(url)) links.add(`@import url("${url}");`);
+      else rules.add(fonts.get(url) ?? `/* Fonts left out, this stylesheet couldn't be read: ${url.replaceAll('*/', '*%2F')} */`);
+    }
+    for (const rule of page.rules) rules.add(rule);
+  }
+  return sanitizeStorybookCss([...links, ...rules].filter(Boolean).join('\n'));
 }
 
 /** Normalizes a Storybook base URL (trims whitespace and trailing slashes). */
