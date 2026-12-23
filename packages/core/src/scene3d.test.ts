@@ -152,3 +152,17 @@ describe('scene limits', () => {
     expect(scene3DIssue(JSON.stringify({ parts: [{ type: 'group', repeat: { count: 41, axis: 'x', step: 0.1 }, children: [blades] }] }))).toMatch(/more than 4096 parts/);
   });
 });
+
+describe('airfoil geometry and studio lighting', () => {
+  const blade = { type: 'airfoil', width: 0.05, depth: 0.25, height: 1, twist: -0.8, tipRatio: 2 };
+  it('retains blade profiles and lighting in parsed scenes', () => {
+    const scene = { parts: [blade], environmentIntensity: 0.15, ambientOcclusion: 1 };
+    expect(parseScene3D(JSON.stringify(scene))).toEqual(scene);
+  });
+  it.each([{ twist: 4 }, { tipRatio: 0 }, { width: -1 }, { height: 0 }, { depth: 0 }])('rejects invalid profiles %o', (bad) => {
+    expect(scene3DIssue(JSON.stringify({ parts: [{ ...blade, ...bad }] }))).toContain(Object.keys(bad)[0]);
+  });
+  it.each([{ environmentIntensity: 3 }, { ambientOcclusion: -1 }, { ambientOcclusion: true }])('rejects invalid lighting %o', (bad) => {
+    expect(scene3DIssue(JSON.stringify({ parts: [blade], ...bad }))).toContain(Object.keys(bad)[0]);
+  });
+});

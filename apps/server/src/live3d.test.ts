@@ -9,6 +9,8 @@ let client: Client;
 
 const JET_ENGINE_SCENE = {
   lighting: 'dramatic',
+  environmentIntensity: 0.2,
+  ambientOcclusion: 0.85,
   camera: { position: [4.6, 2.2, 5.4], target: [0, 0, 0], fov: 34 },
   parts: [
     // Outer cutaway nacelle (235° arc exposing the internal spools)
@@ -38,9 +40,11 @@ const JET_ENGINE_SCENE = {
     },
     // 22-blade swept titanium fan
     {
-      type: 'box',
+      type: 'airfoil',
       name: 'Swept fan blade',
-      width: 0.12,
+      twist: -0.75,
+      tipRatio: 1.5,
+      width: 0.05,
       height: 0.92,
       depth: 0.26,
       position: [-2.25, 0, 0],
