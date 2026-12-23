@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { parseScene3D, type Material3D, type Part3D, type ParticleStream3D, type Scene3D, type Spin3D } from '@weft/core';
+import { airfoilGeometry } from './airfoil';
+import { createOcclusion, studioTexture } from './sceneLighting';
 import type { OrbitState } from './orbit';
 
 let sharedRenderer: THREE.WebGLRenderer | null = null;
@@ -199,6 +201,8 @@ function createMaterial(mat: Material3D | undefined, hostEl: HTMLElement | null,
 
 function createGeometry(part: Part3D): THREE.BufferGeometry | null {
   switch (part.type) {
+    case 'airfoil':
+      return airfoilGeometry(part);
     case 'box':
       return new THREE.BoxGeometry(part.width ?? 1, part.height ?? 1, part.depth ?? 1);
     case 'cylinder':
@@ -286,6 +290,7 @@ function buildSinglePart(
   clipPlanes: THREE.Plane[],
   spinners: SpinTarget[],
   exploders: ExplodeTarget[],
+  sharedGeometry?: THREE.BufferGeometry,
 ): THREE.Object3D {
   if (part.type === 'group') {
     const group = new THREE.Group();
@@ -302,7 +307,7 @@ function buildSinglePart(
     }
     return group;
   }
-  const geom = createGeometry(part);
+  const geom = sharedGeometry ?? createGeometry(part);
   if (!geom) return new THREE.Group();
   const mat = createMaterial(part.material, hostEl, clipPlanes);
   const mesh = new THREE.Mesh(geom, mat);
@@ -328,8 +333,10 @@ function buildPart(
   const { count, axis, radius = 0, step = 0, arc = Math.PI * 2 } = part.repeat;
   const group = new THREE.Group();
   if (part.name) group.name = `${part.name}-array`;
+  // Each row of blades shares one vertex buffer but keeps independent transforms.
+  const geometry = createGeometry(part) ?? undefined;
   for (let i = 0; i < count; i++) {
-    const item = buildSinglePart({ ...part, repeat: undefined, spin: undefined, explodeOffset: undefined }, hostEl, clipPlanes, spinners, exploders);
+    const item = buildSinglePart({ ...part, repeat: undefined, spin: undefined, explodeOffset: undefined }, hostEl, clipPlanes, spinners, exploders, geometry);
     if (step !== 0) {
       const offset = (i - (count - 1) / 2) * step;
       if (axis === 'x') item.position.x += offset;
@@ -472,6 +479,12 @@ export async function buildWeft3DScene(hostEl: HTMLElement, src?: string, sceneJ
   if (src) {
     try {
       const glb = await loadGlb(src);
+      // Cached GLB clones share materials. Keep shader uniforms and highlight state local.
+      glb.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.material = Array.isArray(obj.material) ? obj.material.map((m: THREE.Material) => m.clone()) : obj.material.clone();
+        }
+      });
       scene.add(glb);
     } catch {
       const fallback = new THREE.Mesh(
@@ -483,6 +496,11 @@ export async function buildWeft3DScene(hostEl: HTMLElement, src?: string, sceneJ
   }
 
   const camera = new THREE.PerspectiveCamera(38, 1, 0.05, 200);
+  if (spec?.environmentIntensity) {
+    scene.environment = studioTexture(getRenderer());
+    scene.environmentIntensity = spec.environmentIntensity;
+  }
+  const ao = spec?.ambientOcclusion ? createOcclusion(scene, camera, clipPlanes, spec.ambientOcclusion) : null;
   let disposed = false;
 
   // Record base material values so view highlighting can dim non-focused parts and restore cleanly.
@@ -603,6 +621,7 @@ export async function buildWeft3DScene(hostEl: HTMLElement, src?: string, sceneJ
 
       const renderer = prepareRenderer(pixelW, pixelH);
       for (const p of pointSizes) p.mat.size = (p.size * pixelH) / buffer.height;
+      ao?.render(renderer, pixelW, pixelH);
       renderer.render(scene, camera);
 
       if (canvas.width !== pixelW || canvas.height !== pixelH) {
@@ -618,14 +637,17 @@ export async function buildWeft3DScene(hostEl: HTMLElement, src?: string, sceneJ
     dispose() {
       if (disposed) return;
       disposed = true;
+      ao?.dispose();
       for (const p of particleRunners) p.dispose();
+      const geometries = new Set<THREE.BufferGeometry>();
       scene.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
-          obj.geometry.dispose();
+          geometries.add(obj.geometry);
           const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
           for (const m of mats) m.dispose();
         }
       });
+      for (const geometry of geometries) geometry.dispose();
     },
   };
 }

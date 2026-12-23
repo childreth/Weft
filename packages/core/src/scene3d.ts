@@ -24,6 +24,7 @@ export type Vec3 = [number, number, number];
 export type Vec2 = [number, number];
 
 export type Part3DType =
+  | 'airfoil'
   | 'box'
   | 'cylinder'
   | 'cone'
@@ -35,7 +36,7 @@ export type Part3DType =
   | 'group';
 
 export const PART3D_TYPES: ReadonlySet<string> = new Set<Part3DType>([
-  'box', 'cylinder', 'cone', 'sphere', 'torus', 'lathe', 'ring', 'capsule', 'group',
+  'airfoil', 'box', 'cylinder', 'cone', 'sphere', 'torus', 'lathe', 'ring', 'capsule', 'group',
 ]);
 
 export interface Material3D {
@@ -81,6 +82,10 @@ export interface Part3D {
   /** Optional continuous rotation when animation is enabled. */
   spin?: Spin3D;
   // Geometry parameters (used according to `type`)
+  /** Airfoil spans +Y with chord along Z and thickness along X. Twist is in radians. */
+  twist?: number;
+  /** Tip chord divided by root chord. */
+  tipRatio?: number;
   width?: number;
   height?: number;
   depth?: number;
@@ -171,6 +176,9 @@ export interface Scene3D {
   background?: string;
   camera?: Camera3D;
   lighting?: 'studio' | 'dramatic' | 'cad';
+  /** Studio reflection intensity (0–2) and screen-space occlusion strength (0–1). */
+  environmentIntensity?: number;
+  ambientOcclusion?: number;
   lights?: Light3D[];
   clipPlane?: ClipPlane3D;
   autoRotate?: boolean | number;
@@ -235,6 +243,14 @@ function checkPart(part: unknown, path: string, counter: { n: number; meshes: nu
   if (typeof part.type !== 'string' || !PART3D_TYPES.has(part.type)) {
     return `${path}.type must be one of: ${[...PART3D_TYPES].join(', ')}`;
   }
+  if (part.type === 'airfoil') {
+    for (const key of ['width', 'height', 'depth'] as const) {
+      const value = part[key];
+      if (value !== undefined && (!isNum(value) || value <= 0)) return `${path}.${key} must be positive`;
+    }
+    if (part.twist !== undefined && (!isNum(part.twist) || Math.abs(part.twist) > Math.PI)) return `${path}.twist must be between -π and π`;
+    if (part.tipRatio !== undefined && (!isNum(part.tipRatio) || part.tipRatio < 0.1 || part.tipRatio > 3)) return `${path}.tipRatio must be between 0.1 and 3`;
+  }
   if (part.position !== undefined && !isVec3(part.position)) return `${path}.position must be [x, y, z]`;
   if (part.rotation !== undefined && !isVec3(part.rotation)) return `${path}.rotation must be [x, y, z]`;
   if (part.scale !== undefined && !isNum(part.scale) && !isVec3(part.scale)) return `${path}.scale must be a number or [x, y, z]`;
@@ -287,6 +303,10 @@ export function scene3DIssue(raw: string): string | null {
     return 'Attribute "data-scene" must be valid JSON';
   }
   if (!isObj(parsed)) return 'Attribute "data-scene" must be a JSON object';
+  for (const [key, max] of [['environmentIntensity', 2], ['ambientOcclusion', 1]] as const) {
+    const value = parsed[key];
+    if (value !== undefined && (!isNum(value) || value < 0 || value > max)) return `data-scene.${key} must be between 0 and ${max}`;
+  }
   const bgErr = checkColor(parsed.background, 'data-scene.background');
   if (bgErr) return bgErr;
   if (parsed.camera !== undefined) {
