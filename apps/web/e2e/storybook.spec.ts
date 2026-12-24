@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 import { startExampleStorybook } from '../../../examples/storybook/server.mjs';
 
@@ -216,9 +217,9 @@ test('Storybook slots: drop real editable Weft layers into default & named slots
   await page.screenshot({ path: 'test-results/m5-storybook-slots.png' });
 });
 
-test('a captured component loads its fonts without restyling the editor', async ({ page }) => {
+test('a captured component loads its fonts without restyling the editor or the exported page', async ({ page, context }) => {
   const font = 'd09GMgABAAAAAAA='; // never decoded: only its URL matters here
-  await page.route('https://styles.example/**', (route) => {
+  await context.route('https://styles.example/**', (route) => {
     const path = new URL(route.request().url()).pathname;
     const css = {
       '/kit/all.css': `/* @import "skipped.css"; */ @import url("more.css"); html, body, div, button { font: inherit; font-size: 100%; padding: 0; }
@@ -240,6 +241,24 @@ test('a captured component loads its fonts without restyling the editor', async 
       }),
     );
   const before = await looks();
+  // How every layer looks in the page Export HTML downloads.
+  const exported = async () => {
+    await page.evaluate(() => window.weft.editor.getState().select([window.weft.doc.getChildren(null)[0]!.id]));
+    const downloading = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Export HTML' }).click();
+    const html = await readFile(await (await downloading).path(), 'utf8');
+    const view = await context.newPage();
+    await view.setContent(html);
+    const layers = await view.evaluate(() =>
+      [...document.querySelectorAll('[data-gf-id]')]
+        .map((el) => [el.getAttribute('data-gf-id')!, getComputedStyle(el)] as const)
+        .map(([id, c]) => [id, c.font, c.padding, c.color, c.display].join(' | ')),
+    );
+    const fonts = await view.evaluate(() => [...document.fonts].map((f) => f.family.replaceAll('"', '')));
+    await view.close();
+    return { html, layers, fonts };
+  };
+  const plain = await exported();
   await page.evaluate(() => {
     const { doc } = window.weft;
     doc.createNode({
@@ -269,4 +288,9 @@ test('a captured component loads its fonts without restyling the editor', async 
   expect(css).toContain('@property --kit-ring');
   expect(css).not.toMatch(/@import|Leaky|inherit;|display/);
   expect(await looks()).toEqual(before);
+
+  const withKit = await exported();
+  expect(withKit.fonts).toEqual(expect.arrayContaining(['Kit Sans', 'Kit Wide', 'Kit Mono']));
+  expect(withKit.html).toContain("couldn't be read: https://down.invalid/x.css");
+  expect(withKit.layers.filter((l) => plain.layers.includes(l))).toEqual(plain.layers);
 });

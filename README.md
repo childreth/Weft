@@ -189,6 +189,7 @@ CI (`.github/workflows/ci.yml`) runs the typecheck and unit tests on Linux and t
 
 ## Changelog
 
+- **2026-12-23:** Storybook components no longer restyle exported pages. **Export HTML** and `export_html` imported a component's unreadable stylesheets whole, so one with a reset (IBM's `plex.css`) changed text all over the page. Now only their font and custom-property rules are written into the page, as on the canvas; Google Fonts stay linked, and a stylesheet that can't be read is named in a comment instead.
 - **2026-12-22:** Live 3D scenes support twisted airfoils, studio reflections and ambient occlusion in the editor, screenshots and offline exports.
 - **2026-12-22:** Smaller canvas reads and faster opening for large documents. `get_canvas` in full is no longer indented, and like an outline it stops a level higher at a time until it fits (100,000 characters), with a note first saying how to read one part all the way down; passing `maxDepth` still returns that depth. The Layers panel skips laying out rows that are scrolled out of view.
 - **2026-12-22:** The editor's own text is IBM Plex Sans, with Plex Mono for tags, ids and style values (`apps/web/src/fonts`, SIL Open Font License). The files are bundled, so it works offline, and named `Weft UI` so designs that use IBM Plex still get the document's font. Artboards and exports are unchanged.

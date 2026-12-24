@@ -6,7 +6,7 @@ import { defaultSlotName, flattenTree } from './components';
 import { compileTokensCSS, type TokenSet } from './tokens';
 import { googleFontsCSSUrl } from './fonts';
 import { assetName, loadableSrc } from './assets';
-import { mergeStorybookGlobalCss, sanitizeStorybookCss, sanitizeStorybookHtml, storybookSlots } from './storybook';
+import { sanitizeStorybookCss, sanitizeStorybookHtml, storybookPageCss, storybookSlots } from './storybook';
 
 /**
  * Standalone HTML for one artboard: the same tokens, reset, inline styles and
@@ -110,6 +110,13 @@ export interface ArtboardHTMLOptions {
   assetUrl?: (name: string) => string | undefined;
   /** Optional browser runtime module URL for `<weft-3d>` layers (injected only when the artboard contains one). */
   runtimeUrl?: string;
+  /** Font rules of the stylesheets Storybook components import, by URL (`loadStorybookFonts`); without them those fonts are left out. */
+  storybookFonts?: ReadonlyMap<string, string>;
+}
+
+/** Document-level CSS of the Storybook components an artboard draws. */
+export function storybookGlobals(doc: GridDocument, artboardId: string): (string | undefined)[] {
+  return flattenTree(doc.getExpandedTree(artboardId)).map((n) => n.storybook?.snapshot?.globalCss);
 }
 
 export function exportArtboardHTML(doc: GridDocument, artboardId: string, options: ArtboardHTMLOptions = {}): string {
@@ -130,9 +137,8 @@ export function exportArtboardHTML(doc: GridDocument, artboardId: string, option
   const set = doc.tokenSet(options.tokens);
   const used = new Set(subtree.flatMap((n) => n.theme ?? []));
   const modes = Object.fromEntries(Object.entries(set.modes ?? {}).filter(([name]) => used.has(name)));
-  const sbGlobalCss = mergeStorybookGlobalCss(subtree.map((n) => n.storybook?.snapshot?.globalCss));
   const css = [
-    sbGlobalCss,
+    storybookPageCss(subtree.map((n) => n.storybook?.snapshot?.globalCss), options.storybookFonts),
     compileTokensCSS({ ...set, modes }, ':root', (mode) => `[data-theme="${mode}"]`),
     'html, body { margin: 0; }',
     ARTBOARD_RESET_CSS.trim(),
