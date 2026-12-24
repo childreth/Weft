@@ -8,38 +8,41 @@ interface CommitInputProps {
   placeholder?: string;
   multiline?: boolean;
   numeric?: boolean;
+  /** True when multiple selected layers have conflicting values (shows "Mixed" placeholder and ignores untouched blurs). */
+  mixed?: boolean;
 }
 
 /** Text field that edits a local draft and commits on blur or Enter. */
-export function CommitInput({ value, onCommit, label, list, placeholder, multiline, numeric }: CommitInputProps) {
-  const [draft, setDraft] = useState(value);
-  useEffect(() => setDraft(value), [value]);
+export function CommitInput({ value, onCommit, label, list, placeholder, multiline, numeric, mixed }: CommitInputProps) {
+  const effectiveValue = mixed ? '' : value;
+  const [draft, setDraft] = useState(effectiveValue);
+  useEffect(() => setDraft(effectiveValue), [effectiveValue]);
 
   const commit = () => {
-    if (draft !== value) onCommit(draft);
+    if (draft !== effectiveValue) onCommit(draft);
   };
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && (!multiline || e.metaKey)) {
       e.preventDefault();
       e.currentTarget.blur();
     } else if (e.key === 'Escape') {
-      setDraft(value);
+      setDraft(effectiveValue);
       requestAnimationFrame(() => (e.target as HTMLElement).blur());
     }
   };
   const common = {
     'aria-label': label,
     value: draft,
-    placeholder,
+    placeholder: mixed ? 'Mixed' : placeholder,
     onBlur: commit,
     onKeyDown,
     spellCheck: false,
   };
   return multiline ? (
-    <textarea className="gf-input gf-textarea" rows={3} {...common} onChange={(e) => setDraft(e.target.value)} />
+    <textarea className={`gf-input gf-textarea${mixed && draft === '' ? ' is-mixed' : ''}`} rows={3} {...common} onChange={(e) => setDraft(e.target.value)} />
   ) : (
     <input
-      className="gf-input"
+      className={`gf-input${mixed && draft === '' ? ' is-mixed' : ''}`}
       list={list}
       inputMode={numeric ? 'decimal' : undefined}
       {...common}
