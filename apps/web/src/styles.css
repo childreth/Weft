@@ -219,6 +219,13 @@ body {
 }
 .gf-input:hover { border-color: var(--ui-border); }
 .gf-input:focus { outline: none; border-color: var(--ui-accent); }
+.gf-input.is-mixed,
+.gf-input.is-mixed::placeholder { color: var(--ui-text-muted); font-style: italic; }
+.gf-section-count {
+  font-size: 11px;
+  color: var(--ui-text-muted);
+  font-family: var(--ui-mono);
+}
 .gf-textarea { resize: vertical; font-family: var(--ui-font); font-size: 12px; }
 .gf-add-style { width: auto; font-family: var(--ui-font); }
 /* Opens below its section header, full width. */
@@ -247,6 +254,9 @@ body {
   border-radius: 3px;
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.2);
 }
+.gf-swatch.is-mixed {
+  background: linear-gradient(135deg, var(--ui-text-muted) 48%, transparent 52%), var(--ui-panel-2);
+}
 .gf-style-row:not(:has(.gf-swatch)) { grid-template-columns: 68px minmax(0, 1fr) auto auto; }
 .gf-style-row + .gf-style-row { margin-top: 2px; }
 .gf-token-filter { display: flex; align-items: center; gap: 8px; margin: 6px 0 8px; }
@@ -274,6 +284,7 @@ body {
 }
 .gf-badge-token { color: var(--ui-accent); background: var(--ui-accent-soft); }
 .gf-badge-raw { color: var(--ui-warn); background: rgb(245 176 65 / 0.15); }
+.gf-badge-mixed { color: var(--ui-text-muted); background: var(--ui-panel-2); }
 .gf-icon-btn {
   background: none;
   border: 0;

@@ -1,4 +1,4 @@
-import { useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import {
   ARTBOARD_PRESETS,
   BREAKPOINTS,
@@ -21,6 +21,7 @@ import {
   textRoleStyles,
   type ArtboardFrame,
   type BreakpointId,
+  type NodePatch,
   type SceneNode,
   type StateId,
   type SemanticTag,
@@ -47,6 +48,10 @@ import { ExportCodeModal } from './ExportCodeModal';
 import { DocumentFonts, FontPicker, fontForValue, fontVar } from './FontPicker';
 import { StylePicker, styleLabel } from './StylePicker';
 import { TokenPicker, tokenOptions } from './TokenPicker';
+import { MIXED, aggregateStyles, commonValue, effectiveThemeOf, type Aggregated } from './multiSelect';
+
+const MIXED_SELECT = '__mixed__';
+const VOID_FRAME_TAGS = new Set<SemanticTag>(['img', 'input', 'hr']);
 
 const PRESET_SUFFIX = new RegExp(` — (${ARTBOARD_PRESETS.map((p) => p.label).join('|')})$`);
 
@@ -66,13 +71,64 @@ function cloneAtPreset(id: string, name: string, preset: (typeof ARTBOARD_PRESET
 }
 
 
-/** The theme a node renders with: its own, or its nearest themed ancestor's. */
-function useEffectiveTheme(id: string | undefined): string | undefined {
+/** Subscribes to a list of selected nodes with a referentially stable snapshot. */
+function useNodes(ids: readonly string[]): SceneNode[] {
+  const cache = useRef<SceneNode[]>([]);
   return useSyncExternalStore(scene.subscribe, () => {
-    for (let node = id ? scene.nodes.get(id) : undefined; node; node = node.parentId ? scene.nodes.get(node.parentId) : undefined) {
-      if (node.theme) return node.theme;
+    const next: SceneNode[] = [];
+    for (const id of ids) {
+      const node = scene.nodes.get(id);
+      if (node) next.push(node);
     }
-    return undefined;
+    const prev = cache.current;
+    if (prev.length === next.length && prev.every((n, i) => n === next[i])) return prev;
+    cache.current = next;
+    return next;
+  });
+}
+
+/** Applies a patch across multiple nodes in one Yjs transaction (single undo step). */
+function updateSelected(ids: readonly string[], patchFor: (node: SceneNode) => NodePatch | null): void {
+  run(() =>
+    doc.transact(() => {
+      for (const id of ids) {
+        const node = scene.nodes.get(id);
+        if (!node) continue;
+        const patch = patchFor(node);
+        if (patch) doc.updateNode(id, patch);
+      }
+    }),
+  );
+}
+
+/** Applies an artboard frame change across multiple artboards in one undo step, recording hug heights after layout. */
+function updateArtboardFrames(ids: readonly string[], frameFor: (node: SceneNode) => Partial<ArtboardFrame>): void {
+  history.beginGesture();
+  run(() =>
+    doc.transact(() => {
+      for (const id of ids) {
+        const node = scene.nodes.get(id);
+        if (node?.frame) doc.updateNode(id, { frame: frameFor(node) });
+      }
+    }),
+  );
+  requestAnimationFrame(() => {
+    doc.transact(() => {
+      for (const id of ids) recordHugHeight(id);
+    });
+    history.endGesture();
+  });
+}
+
+/** The shared effective theme for one or more selected nodes (undefined if none or mixed). */
+function useEffectiveTheme(ids: readonly string[]): string | undefined {
+  return useSyncExternalStore(scene.subscribe, () => {
+    if (ids.length === 0) return undefined;
+    const first = effectiveThemeOf(ids[0], scene.nodes);
+    for (let i = 1; i < ids.length; i++) {
+      if (effectiveThemeOf(ids[i], scene.nodes) !== first) return undefined;
+    }
+    return first;
   });
 }
 
@@ -81,7 +137,7 @@ export function Inspector() {
   const tokens = useDocTokens();
   // Token values resolve inside the panel too, for swatches and font samples, in the selection's theme.
   const scopeCSS = useMemo(() => compileTokensCSS(tokens, '.gf-token-scope'), [tokens]);
-  const selected = useEffectiveTheme(selection.length === 1 ? selection[0] : undefined);
+  const selected = useEffectiveTheme(selection);
   // With nothing selected, one menu picks the theme the document sections show and edit.
   const [docTheme, setDocTheme] = useState('');
   const themes = Object.keys(tokens.modes ?? {}).sort();
@@ -118,7 +174,7 @@ export function Inspector() {
         </>
       )}
       {selection.length > 0 && <AlignSection ids={selection} />}
-      {selection.length > 1 && <p className="gf-empty">{selection.length} layers selected</p>}
+      {selection.length > 1 && <MultiNodeInspector key={selection.join(',')} ids={selection} />}
       {selection.length === 1 && <NodeInspector key={selection[0]} id={selection[0]!} />}
     </aside>
   );
@@ -154,7 +210,7 @@ function ThemeRow({ id, theme, isArtboard }: { id: string; theme: string | undef
 /** The text role a layer uses. Changing one of its styles by hand makes it Custom. */
 function TextStyleRow({ id, styles }: { id: string; styles: StyleMap }) {
   const tokens = useDocTokens();
-  const values = resolvedTokenValues(tokens, useEffectiveTheme(id));
+  const values = resolvedTokenValues(tokens, useEffectiveTheme([id]));
   const role = textRoleOf(styles);
   return (
     <Row label="Text style">
@@ -388,6 +444,249 @@ function NodeInspector({ id }: { id: string }) {
   );
 }
 
+/** Shared-property Inspector for multi-selection (Figma/Pen.dev style: common values + Mixed). */
+function MultiNodeInspector({ ids }: { ids: readonly string[] }) {
+  const nodes = useNodes(ids);
+  const tokens = useDocTokens();
+  const effectiveTheme = useEffectiveTheme(ids);
+  const themeNames = Object.keys(tokens.modes ?? {}).sort();
+  if (nodes.length === 0) return null;
+
+  const allFrames = nodes.every((n) => n.type === 'frame');
+  const allArtboards = nodes.every((n) => !!n.frame);
+  const sameType = nodes.every((n) => n.type === nodes[0]!.type);
+  const allTagEditable = sameType && nodes.every((n) => !n.instance && !n.storybook);
+  const allTextRoleEligible = nodes.every((n) => n.type === 'text' || !!n.frame || !!textRoleForTag(n.tag));
+
+  const sharedTag = allTagEditable ? commonValue(nodes.map((n) => n.tag)) : MIXED;
+  const sharedTextRole = allTextRoleEligible ? commonValue(nodes.map((n) => textRoleOf(n.styles) ?? '')) : MIXED;
+  const sharedTheme = allFrames ? commonValue(nodes.map((n) => n.theme ?? '')) : MIXED;
+  const tokenValues = resolvedTokenValues(tokens, effectiveTheme);
+
+  const baseStyles = aggregateStyles(nodes.map((n) => n.styles));
+  const initialFor = (prop: StyleProp) => {
+    const v = commonValue(nodes.map((n) => n.styles[prop]));
+    return v === MIXED ? undefined : v;
+  };
+
+  const setFrameKey = (key: keyof ArtboardFrame, value: string) => {
+    const n = Number(value);
+    if (Number.isFinite(n)) updateArtboardFrames(ids, () => ({ [key]: n }));
+  };
+
+  const tagOptions = allTagEditable
+    ? Array.from(new Set([...tagsFor(nodes[0]!.type), ...nodes.map((n) => n.tag)]))
+    : [];
+
+  return (
+    <>
+      <Section
+        title="Layer"
+        actions={
+          <span className="gf-section-count" data-testid="selection-count">
+            {nodes.length} selected
+          </span>
+        }
+      >
+        {allTagEditable && (
+          <Row label="Tag">
+            <select
+              className={`gf-input${sharedTag === MIXED ? ' is-mixed' : ''}`}
+              aria-label="Tag"
+              value={sharedTag === MIXED ? MIXED_SELECT : sharedTag}
+              onChange={(e) => {
+                const tag = e.target.value as SemanticTag;
+                if (VOID_FRAME_TAGS.has(tag) && nodes.some((n) => scene.children(n.id).length > 0)) {
+                  useEditor.getState().setNotice(`<${tag}> cannot have children`);
+                  return;
+                }
+                updateSelected(ids, (n) => {
+                  const styles = textRoleForTagChange(tag, n.styles);
+                  return { tag, ...(styles && { styles }) };
+                });
+              }}
+            >
+              {sharedTag === MIXED && (
+                <option value={MIXED_SELECT} disabled>
+                  Mixed
+                </option>
+              )}
+              {tagOptions.map((t) => (
+                <option key={t} value={t}>{`<${t}>`}</option>
+              ))}
+            </select>
+          </Row>
+        )}
+        {allTextRoleEligible && (
+          <Row label="Text style">
+            <select
+              className={`gf-input${sharedTextRole === MIXED ? ' is-mixed' : ''}`}
+              aria-label="Text style"
+              value={sharedTextRole === MIXED ? MIXED_SELECT : sharedTextRole}
+              onChange={(e) => {
+                const role = e.target.value as TextRole;
+                updateSelected(ids, () => ({ styles: textRoleStyles(role) }));
+              }}
+            >
+              {sharedTextRole === MIXED && (
+                <option value={MIXED_SELECT} disabled>
+                  Mixed
+                </option>
+              )}
+              <option value="" disabled>
+                Custom
+              </option>
+              {TEXT_ROLES.map((r) => (
+                <option key={r} value={r}>
+                  {textRoleLabel(r)} · {tokenValues.get(`font-size.${r}`)}
+                </option>
+              ))}
+            </select>
+          </Row>
+        )}
+        {allFrames && (
+          <Row label="Theme">
+            <select
+              className={`gf-input${sharedTheme === MIXED ? ' is-mixed' : ''}`}
+              aria-label="Theme"
+              value={sharedTheme === MIXED ? MIXED_SELECT : sharedTheme}
+              title="Token values for all selected layers and everything in them"
+              onChange={(e) => updateSelected(ids, () => ({ theme: e.target.value || null }))}
+            >
+              {sharedTheme === MIXED && (
+                <option value={MIXED_SELECT} disabled>
+                  Mixed
+                </option>
+              )}
+              <option value="">{allArtboards ? 'Default' : 'Inherit'}</option>
+              {themeNames.map((name) => (
+                <option key={name} value={name}>
+                  {themeLabel(name)}
+                </option>
+              ))}
+            </select>
+          </Row>
+        )}
+      </Section>
+
+      {allArtboards && (() => {
+        const sharedHeightMode = commonValue(nodes.map((n) => n.frame!.heightMode ?? 'fixed'));
+        const sharedWidth = commonValue(nodes.map((n) => n.frame!.width));
+        return (
+          <Section title="Artboard">
+            <div className="gf-grid-2">
+              {(['x', 'y', 'width', 'height'] as const).map((key) => {
+                const agg = commonValue(nodes.map((n) => n.frame![key]));
+                return (
+                  <Row key={key} label={key === 'width' ? 'W' : key === 'height' ? 'H' : key.toUpperCase()}>
+                    <CommitInput
+                      label={key}
+                      numeric
+                      mixed={agg === MIXED}
+                      value={agg === MIXED ? '' : String(agg)}
+                      onCommit={(v) => setFrameKey(key, v)}
+                    />
+                  </Row>
+                );
+              })}
+            </div>
+            <div className="gf-presets" role="group" aria-label="Height">
+              {(['fixed', 'hug'] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  className={`gf-input gf-preset${sharedHeightMode === mode ? ' is-active' : ''}`}
+                  aria-pressed={sharedHeightMode === mode}
+                  title={mode === 'hug' ? 'Height fits the content' : 'Fixed height; overflowing content is clipped'}
+                  onClick={() =>
+                    updateArtboardFrames(ids, (n) =>
+                      mode === 'hug' ? { heightMode: 'hug' } : { height: artboardHeight(n.id) ?? n.frame!.height, heightMode: 'fixed' },
+                    )
+                  }
+                >
+                  {mode === 'hug' ? 'Hug height' : 'Fixed height'}
+                </button>
+              ))}
+            </div>
+            <div className="gf-presets" role="group" aria-label="Preview width">
+              {ARTBOARD_PRESETS.map((p) => (
+                <button
+                  key={p.label}
+                  type="button"
+                  className={`gf-input gf-preset${sharedWidth === p.width ? ' is-active' : ''}`}
+                  title={`Resize all selected artboards to ${p.width}px`}
+                  onClick={() => updateArtboardFrames(ids, () => ({ width: p.width }))}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+          </Section>
+        );
+      })()}
+
+      <StyleSection
+        title="Styles"
+        styles={baseStyles}
+        set={(prop, v) => updateSelected(ids, () => ({ styles: { [prop]: v } }))}
+      />
+
+      {BREAKPOINTS.map((bp) => (
+        <StyleSection
+          key={bp.id}
+          title={`${bp.label} ${breakpointRange(bp)}`}
+          breakpoint={bp.id}
+          styles={aggregateStyles(nodes.map((n) => n.breakpoints?.[bp.id] ?? {}))}
+          set={(prop, v) => updateSelected(ids, () => ({ breakpoints: { [bp.id]: { [prop]: v } } }))}
+          initialFor={initialFor}
+        />
+      ))}
+
+      <MultiStatesSection ids={ids} nodes={nodes} initialFor={initialFor} />
+    </>
+  );
+}
+
+function MultiStatesSection({
+  ids,
+  nodes,
+  initialFor,
+}: {
+  ids: readonly string[];
+  nodes: readonly SceneNode[];
+  initialFor: (prop: StyleProp) => string | undefined;
+}) {
+  const [state, setState] = useState<StateId>('hover');
+  return (
+    <StyleSection
+      title="States"
+      state={state}
+      styles={aggregateStyles(nodes.map((n) => n.states?.[state] ?? {}))}
+      set={(prop, v) => updateSelected(ids, () => ({ states: { [state]: { [prop]: v } } }))}
+      initialFor={initialFor}
+      before={
+        <div className="gf-state-tabs" role="tablist" aria-label="State">
+          {STATES.map((s) => (
+            <button
+              key={s.id}
+              type="button"
+              role="tab"
+              aria-selected={state === s.id}
+              className="gf-state-tab"
+              data-testid={`state-tab-${s.id}`}
+              title={`${s.label} (${s.selector})`}
+              onClick={() => setState(s.id)}
+            >
+              {s.label}
+              {nodes.some((n) => n.states?.[s.id]) && <span className="gf-state-dot" aria-label="has styles" />}
+            </button>
+          ))}
+        </div>
+      }
+    />
+  );
+}
+
 /**
  * Hover, focus and pressed overrides, one state at a time. Preview shows the
  * layer in that state on the canvas; the real states work in interact mode.
@@ -501,7 +800,7 @@ function StyleSection({
   onToggleBind,
 }: {
   title: string;
-  styles: Partial<Record<StyleProp, string>>;
+  styles: Partial<Record<StyleProp, Aggregated<string>>>;
   set: SetStyle;
   breakpoint?: BreakpointId;
   state?: StateId;
@@ -561,7 +860,7 @@ function StyleSection({
 function ColorTokenHint({ value }: { value: string }) {
   const tokens = useDocTokens();
   const selection = useEditor((s) => s.selection);
-  const theme = useEffectiveTheme(selection.length === 1 ? selection[0] : undefined);
+  const theme = useEffectiveTheme(selection);
   const name = /^var\(--color-([\w-]+)\)$/.exec(value.trim())?.[1];
   if (!name) return null;
   const path = `color.${name}`;
@@ -591,17 +890,23 @@ function StyleRow({
   set,
 }: {
   prop: StyleProp;
-  value: string;
+  value: Aggregated<string>;
   boundProp?: string;
   onToggleBind?: () => void;
   set: (v: string | null) => void;
 }) {
   const meta = getStyleMeta(prop);
-  const bound = value.includes('var(--');
+  const mixed = value === MIXED;
+  const strValue = mixed ? '' : value;
+  const bound = !mixed && strValue.includes('var(--');
   const [picking, setPicking] = useState<'font' | 'token' | null>(null);
   const toggle = (which: 'font' | 'token') => setPicking((p) => (p === which ? null : which));
   const fonts = useDocFonts();
-  const tokenTitle = bound ? 'Bound to a design token. Choose another' : 'Raw value, not bound to a token. Choose a token';
+  const tokenTitle = mixed
+    ? 'Mixed values across selected layers. Choose a token for all'
+    : bound
+      ? 'Bound to a design token. Choose another'
+      : 'Raw value, not bound to a token. Choose a token';
   const row = (
     <>
     <div className={`gf-style-row${onToggleBind ? ' has-bind' : ''}`} data-style-prop={prop}>
@@ -610,35 +915,45 @@ function StyleRow({
         meta.tokenGroups ? (
           <button
             type="button"
-            className="gf-swatch gf-swatch-btn"
-            style={{ background: value }}
+            className={`gf-swatch gf-swatch-btn${mixed ? ' is-mixed' : ''}`}
+            style={mixed ? undefined : { background: strValue }}
             aria-label={`Choose a ${styleLabel(prop).toLowerCase()} token`}
             title={tokenTitle}
             onClick={() => toggle('token')}
           />
         ) : (
-          <span className="gf-swatch" style={{ background: value }} />
+          <span className={`gf-swatch${mixed ? ' is-mixed' : ''}`} style={mixed ? undefined : { background: strValue }} />
         )
       ) : null}
       {meta.options ? (
-        <select className="gf-input" aria-label={prop} value={value} onChange={(e) => set(e.target.value)}>
-          {(meta.options.includes(value) ? meta.options : [value, ...meta.options]).map((o) => (
+        <select
+          className={`gf-input${mixed ? ' is-mixed' : ''}`}
+          aria-label={prop}
+          value={mixed ? MIXED_SELECT : strValue}
+          onChange={(e) => set(e.target.value)}
+        >
+          {mixed && (
+            <option value={MIXED_SELECT} disabled>
+              Mixed
+            </option>
+          )}
+          {(mixed || meta.options.includes(strValue) ? meta.options : [strValue, ...meta.options]).map((o) => (
             <option key={o} value={o}>{o}</option>
           ))}
         </select>
       ) : (
-        <CommitInput label={prop} value={value} onCommit={set} />
+        <CommitInput label={prop} value={strValue} mixed={mixed} onCommit={set} />
       )}
       {meta.tokenGroups && (
         <button
           type="button"
-          className={`gf-badge ${bound ? 'gf-badge-token' : 'gf-badge-raw'}${picking === 'token' ? ' is-active' : ''}`}
-          aria-label={`${bound ? 'Token' : 'Raw'}: choose a token for ${prop}`}
+          className={`gf-badge ${mixed ? 'gf-badge-mixed' : bound ? 'gf-badge-token' : 'gf-badge-raw'}${picking === 'token' ? ' is-active' : ''}`}
+          aria-label={`${mixed ? 'Mixed' : bound ? 'Token' : 'Raw'}: choose a token for ${prop}`}
           aria-expanded={picking === 'token'}
           title={tokenTitle}
           onClick={() => toggle('token')}
         >
-          {bound ? 'token' : 'raw'}
+          {mixed ? 'mixed' : bound ? 'token' : 'raw'}
         </button>
       )}
       {prop === 'fontFamily' && (
@@ -646,7 +961,7 @@ function StyleRow({
           className={`gf-icon-btn${picking === 'font' ? ' is-active' : ''}`}
           aria-label="Choose a font"
           aria-expanded={picking === 'font'}
-          title={fontForValue(value, fonts)?.family ?? 'Choose a Google Font'}
+          title={mixed ? 'Mixed fonts — choose a Google Font for all' : (fontForValue(strValue, fonts)?.family ?? 'Choose a Google Font')}
           onClick={() => toggle('font')}
         >
           Aa
@@ -673,14 +988,14 @@ function StyleRow({
         ◆ {boundProp}
       </p>
     )}
-    {meta.tokenGroups?.includes('color') && <ColorTokenHint value={value} />}
+    {!mixed && meta.tokenGroups?.includes('color') && <ColorTokenHint value={strValue} />}
     </>
   );
   if (picking === 'token') {
     return (
       <>
         {row}
-        <TokenPicker prop={prop} value={value} onPick={set} onClose={() => setPicking(null)} />
+        <TokenPicker prop={prop} value={strValue} onPick={set} onClose={() => setPicking(null)} />
       </>
     );
   }
