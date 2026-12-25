@@ -71,6 +71,44 @@ test('layout: direction, the alignment pad, spacing with a gap, wrap and grid co
   await expect(layout.getByRole('button', { name: 'Grid' })).toHaveAttribute('title', /display: grid/);
 });
 
+test('the alignment pad shows where items really sit, in reversed lines too', async ({ page }) => {
+  await open(page);
+  await select(page, 'Actions');
+  await design(page);
+  await setStyles(page, 'Actions', { height: '120px' });
+  const pressed = page.getByRole('group', { name: 'Align items' }).locator('[aria-pressed="true"]');
+  /** Where the buttons are in their frame, read from the page. */
+  const drawn = () =>
+    page.evaluate(() => {
+      const { doc } = window.weft;
+      const frame = doc.getNodes().find((n) => n.name === 'Actions')!;
+      const root = document.querySelector('.gf-artboard-host')!.shadowRoot!;
+      const box = (id: string) => root.querySelector(`[data-gf-id="${id}"]`)!.getBoundingClientRect();
+      const outer = box(frame.id);
+      const items = doc.getChildren(frame.id).map((n) => box(n.id));
+      const side = (lo: number, hi: number, names: [string, string, string]) => (Math.abs(lo - hi) < 1 ? names[1] : lo < hi ? names[0] : names[2]);
+      const x = side(Math.min(...items.map((b) => b.left)) - outer.left, outer.right - Math.max(...items.map((b) => b.right)), ['left', 'center', 'right']);
+      const y = side(Math.min(...items.map((b) => b.top)) - outer.top, outer.bottom - Math.max(...items.map((b) => b.bottom)), ['top', 'middle', 'bottom']);
+      return `Align ${y} ${x}`;
+    });
+  const seen = new Set<string>();
+  for (const flexDirection of ['row', 'row-reverse', 'column', 'column-reverse'])
+    for (const flexWrap of ['nowrap', 'wrap-reverse'])
+      for (const justifyContent of [null, 'start', 'flex-start', 'center', 'end', 'flex-end'])
+        for (const alignItems of ['start', 'flex-start', 'flex-end']) {
+          // Lines stretch across the frame by default, so one line fills it.
+          await setStyles(page, 'Actions', { flexDirection, flexWrap, justifyContent, alignItems });
+          const where = await drawn();
+          await expect(pressed, JSON.stringify({ flexDirection, flexWrap, justifyContent, alignItems })).toHaveAttribute('aria-label', where);
+          seen.add(where);
+        }
+  expect(seen.size).toBeGreaterThan(5);
+  // Clicking a place puts them there, reversed or not.
+  await setStyles(page, 'Actions', { flexDirection: 'row-reverse', flexWrap: null, justifyContent: null, alignItems: null });
+  await page.getByRole('button', { name: 'Align top left' }).click();
+  expect(await drawn()).toBe('Align top left');
+});
+
 test('size: Fill, Hug and Fixed write the CSS that does it where the layer sits', async ({ page }) => {
   await open(page);
   await select(page, 'Get started');

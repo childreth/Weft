@@ -394,9 +394,16 @@ function flowPatch(node: SceneNode, flow: Flow): StylePatch {
 
 const PLACES = ['start', 'center', 'end'] as const;
 type Place = (typeof PLACES)[number];
-/** `flex-start` and `start` are the same place here; anything else isn't one of the three. */
-const placeOf = (v: Value): Place | undefined => {
-  const name = typeof v === 'string' ? v.replace(/^flex-/, '') : '';
+/**
+ * Where a value puts items on screen; anything else isn't one of the three.
+ * `start` is always the left or top, but `flex-start` is where the line
+ * starts, which is the other end when it's reversed.
+ */
+const placeOf = (v: Value, reversed = false): Place | undefined => {
+  if (typeof v !== 'string') return undefined;
+  if (reversed && v === 'flex-start') return 'end';
+  if (reversed && v === 'flex-end') return 'start';
+  const name = v.replace(/^flex-/, '');
   return PLACES.find((p) => p === name);
 };
 const SPREADS = [['space-between', 'Space between'], ['space-around', 'Space around'], ['space-evenly', 'Space evenly']] as const;
@@ -436,9 +443,24 @@ function Arrange({ flow }: { flow: 'row' | 'column' | 'grid' }) {
   const stretched = isStretched(crossValue) && (!grid || isStretched(alongValue));
   // Items that stretch, or are spread out, sit at all three places along that axis.
   const stretches = { x: flow === 'row' ? false : isStretched(flow === 'grid' ? alongValue : crossValue), y: flow !== 'column' && isStretched(crossValue) };
-  // Items start their line when nothing says otherwise.
-  const alongPlace = grid ? placeOf(alongValue) : alongValue === undefined || alongValue === 'normal' ? 'start' : placeOf(alongValue);
-  const at = { x: x === along ? alongPlace : placeOf(crossValue), y: y === along ? alongPlace : placeOf(crossValue) };
+  // Per layer: the same value is another place in a layer whose line is reversed.
+  const places = nodes.map((n) => {
+    const { direction = measured?.flexDirection ?? '', wrap = '' } = readFamily('flow', n.styles) ?? {};
+    const justify = readFamily(along.family, n.styles)?.justify;
+    const align = readFamily('items', n.styles)?.align;
+    // Items start their line when nothing says otherwise.
+    const atStart = !grid && (justify === undefined || justify === 'normal');
+    return {
+      along: placeOf(atStart ? 'flex-start' : justify, !grid && direction.endsWith('-reverse')),
+      cross: placeOf(align, !grid && wrap === 'wrap-reverse'),
+    };
+  });
+  const shared = (axis: 'along' | 'cross') => {
+    const place = commonValue(places.map((p) => p[axis]));
+    return place === MIXED ? undefined : place;
+  };
+  const [alongPlace, crossPlace] = [shared('along'), shared('cross')];
+  const at = { x: x === along ? alongPlace : crossPlace, y: y === along ? alongPlace : crossPlace };
   const wraps = cellsValue(nodes, 'flow', ['wrap']);
   const twoGaps = grid || wraps === 'wrap' || cellsValue(nodes, 'gap', ['row', 'column']) === MIXED;
 
@@ -519,7 +541,7 @@ function Arrange({ flow }: { flow: 'row' | 'column' | 'grid' }) {
             {!grid && (
               <Choice
                 label="Spacing"
-                value={alongValue === MIXED ? MIXED : (spread ?? (alongPlace ? 'packed' : alongValue))}
+                value={alongValue === MIXED ? MIXED : (spread ?? (alongValue === undefined || alongValue === 'normal' || placeOf(alongValue) ? 'packed' : alongValue))}
                 options={[['packed', 'Packed'], ...SPREADS]}
                 css={familyCSS(first, 'content', ['justify'])}
                 onPick={(v) => apply((n) => setAlong(n, v === 'packed' ? 'start' : v))}
