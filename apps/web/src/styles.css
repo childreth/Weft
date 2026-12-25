@@ -1260,6 +1260,7 @@ button.gf-badge.is-active { box-shadow: inset 0 0 0 1px currentColor; }
 .gf-dz-icon:hover, .gf-dz-icon[aria-pressed="true"] { color: var(--ui-text); background: var(--ui-panel-2); }
 .gf-dz .gf-section-header .gf-dz-icon { height: 20px; }
 .gf-dz-choice { display: grid; min-width: 0; }
+.gf-dz-choice.has-label { grid-template-columns: 40px minmax(0, 1fr); align-items: center; gap: 4px; }
 .gf-dz-choice .gf-input { height: 26px; font-family: var(--ui-font); }
 .gf-dz-check { display: flex; align-items: center; gap: 6px; }
 .gf-dz-check input { margin: 0; accent-color: var(--ui-accent); }

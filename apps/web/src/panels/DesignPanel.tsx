@@ -253,8 +253,12 @@ function IconButton({ label, d, onClick, pressed, title }: { label: string; d: s
 }
 const PLUS = 'M8 3.5v9 M3.5 8h9';
 
+/** A keyword as the menus write it (`flex-start` → Flex start); anything else as it is. */
+const valueName = (v: string) => (/^[a-z][a-z-]*$/.test(v) ? capital(v.replace(/-/g, ' ')) : v);
+
 function Choice({ label, prefix, value, options, css, onPick }: {
   label: string;
+  /** A visible name, for a menu whose values don't say what they're for. */
   prefix?: string;
   value: Value;
   options: ReadonlyArray<readonly [value: string, label: string]>;
@@ -263,11 +267,11 @@ function Choice({ label, prefix, value, options, css, onPick }: {
 }) {
   const current = typeof value === 'string' ? value : '';
   return (
-    <label className="gf-dz-choice" title={css}>
+    <label className={`gf-dz-choice${prefix ? ' has-label' : ''}`} title={css}>
       {prefix && <span className="gf-dz-label">{prefix}</span>}
       <select className={`gf-input${value === MIXED ? ' is-mixed' : ''}`} aria-label={label} value={value === MIXED ? '\0' : current} onChange={(e) => onPick(e.target.value)}>
         {value === MIXED && <option value={'\0'} disabled>Mixed</option>}
-        {value !== MIXED && !options.some(([v]) => v === current) && <option value={current}>{current || 'Not set'}</option>}
+        {value !== MIXED && !options.some(([v]) => v === current) && <option value={current}>{valueName(current) || 'Not set'}</option>}
         {options.map(([v, text]) => (
           <option key={v} value={v}>{text}</option>
         ))}
@@ -406,7 +410,8 @@ const placeOf = (v: Value, reversed = false): Place | undefined => {
   const name = v.replace(/^flex-/, '');
   return PLACES.find((p) => p === name);
 };
-const SPREADS = [['space-between', 'Space between'], ['space-around', 'Space around'], ['space-evenly', 'Space evenly']] as const;
+const named = (values: readonly string[]) => values.map((v) => [v, valueName(v)] as const);
+const SPREADS = ['space-between', 'space-around', 'space-evenly'];
 const COLUMNS = /^repeat\(\s*(\d+)\s*,\s*(?:1fr|minmax\(\s*0(?:px)?\s*,\s*1fr\s*\))\s*\)$/;
 
 function LayoutSection() {
@@ -440,7 +445,6 @@ function Arrange({ flow }: { flow: 'row' | 'column' | 'grid' }) {
   const crossValue = cellsValue(nodes, cross.family, [cross.cell]);
   const spread = !grid && typeof alongValue === 'string' && alongValue.startsWith('space-') ? alongValue : null;
   const isStretched = (v: Value) => v === undefined || v === 'stretch' || v === 'normal';
-  const stretched = isStretched(crossValue) && (!grid || isStretched(alongValue));
   // Items that stretch, or are spread out, sit at all three places along that axis.
   const stretches = { x: flow === 'row' ? false : isStretched(flow === 'grid' ? alongValue : crossValue), y: flow !== 'column' && isStretched(crossValue) };
   // Per layer: the same value is another place in a layer whose line is reversed.
@@ -448,11 +452,15 @@ function Arrange({ flow }: { flow: 'row' | 'column' | 'grid' }) {
     const { direction = measured?.flexDirection ?? '', wrap = '' } = readFamily('flow', n.styles) ?? {};
     const justify = readFamily(along.family, n.styles)?.justify;
     const align = readFamily('items', n.styles)?.align;
+    const reversed = !grid && direction.endsWith('-reverse');
     // Items start their line when nothing says otherwise.
     const atStart = !grid && (justify === undefined || justify === 'normal');
     return {
-      along: placeOf(atStart ? 'flex-start' : justify, !grid && direction.endsWith('-reverse')),
+      along: placeOf(atStart ? 'flex-start' : justify, reversed),
       cross: placeOf(align, !grid && wrap === 'wrap-reverse'),
+      // What the menus show: the value it has, or what the browser does without one.
+      justify: atStart ? (reversed ? 'flex-start' : 'start') : isStretched(justify) && grid ? 'stretch' : justify,
+      align: isStretched(align) ? 'stretch' : align,
     };
   });
   const shared = (axis: 'along' | 'cross') => {
@@ -472,8 +480,6 @@ function Arrange({ flow }: { flow: 'row' | 'column' | 'grid' }) {
       ...writeFamily('items', n.styles, { align: crossTo }),
     };
   };
-  const setAlong = (n: SceneNode, v: string) => writeFamily('content', n.styles, { justify: v }) ?? {};
-  const setCross = (n: SceneNode, v: string) => writeFamily('items', n.styles, grid ? { align: v, justify: v } : { align: v }) ?? {};
   const gapField = (cells: readonly string[], prop: StyleProp, label: string, turn: number) => (
     <ValueField
       key={label}
@@ -511,7 +517,7 @@ function Arrange({ flow }: { flow: 'row' | 'column' | 'grid' }) {
       )}
       <Editable what="Alignment" families={grid ? ['items'] : ['items', 'content']}>
         <div className="gf-dz-arrange">
-          <div className="gf-dz-pad" role="group" aria-label="Align items" data-stretch-x={stretches.x || undefined} data-stretch-y={stretches.y || undefined}>
+          <div className="gf-dz-pad" role="group" aria-label="Alignment" data-stretch-x={stretches.x || undefined} data-stretch-y={stretches.y || undefined}>
             {PLACES.flatMap((py) =>
               PLACES.map((px) => {
                 const onX = at.x === px || stretches.x || (spread && flow === 'row');
@@ -532,21 +538,22 @@ function Arrange({ flow }: { flow: 'row' | 'column' | 'grid' }) {
           </div>
           <div className="gf-dz-stack">
             <Choice
-              label="Items"
-              value={crossValue === MIXED ? MIXED : stretched ? 'stretch' : crossValue === 'baseline' ? 'baseline' : grid || placeOf(crossValue) ? 'place' : crossValue}
-              options={[['stretch', 'Stretch items'], ['place', 'Align items'], ...(flow === 'row' ? ([['baseline', 'Align text baselines']] as const) : [])]}
-              css={familyCSS(first, 'items', grid ? ['align', 'justify'] : ['align'])}
-              onPick={(v) => apply((n) => setCross(n, v === 'place' ? 'start' : v))}
+              label={grid ? 'Justify items' : 'Justify content'}
+              prefix="Justify"
+              value={commonValue(places.map((p) => p.justify))}
+              options={named(grid ? ['stretch', ...PLACES] : [...PLACES, ...SPREADS])}
+              css={familyCSS(first, along.family, [along.cell])}
+              onPick={(v) => apply((n) => writeFamily(along.family, n.styles, { [along.cell]: v }) ?? {})}
             />
-            {!grid && (
-              <Choice
-                label="Spacing"
-                value={alongValue === MIXED ? MIXED : (spread ?? (alongValue === undefined || alongValue === 'normal' || placeOf(alongValue) ? 'packed' : alongValue))}
-                options={[['packed', 'Packed'], ...SPREADS]}
-                css={familyCSS(first, 'content', ['justify'])}
-                onPick={(v) => apply((n) => setAlong(n, v === 'packed' ? 'start' : v))}
-              />
-            )}
+            <Choice
+              label="Align items"
+              prefix="Align"
+              value={commonValue(places.map((p) => p.align))}
+              // Items in a column have no shared line of text to sit on.
+              options={named(['stretch', ...PLACES, ...(flow === 'column' ? [] : ['baseline'])])}
+              css={familyCSS(first, cross.family, [cross.cell])}
+              onPick={(v) => apply((n) => writeFamily(cross.family, n.styles, { [cross.cell]: v }) ?? {})}
+            />
             {!grid && (
               <label className="gf-dz-check" title={describePatch(writeFamily('flow', first.styles, { wrap: wraps === 'wrap' ? 'nowrap' : 'wrap' }) ?? {})}>
                 <input type="checkbox" checked={wraps === 'wrap'} onChange={(e) => apply((n) => writeFamily('flow', n.styles, { wrap: e.target.checked ? 'wrap' : 'nowrap' }) ?? {})} />

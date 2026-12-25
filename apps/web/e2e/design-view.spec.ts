@@ -57,7 +57,7 @@ test('layout: direction, the alignment pad, spacing with a gap, wrap and grid co
   await layout.getByRole('button', { name: 'Align top right' }).click();
   expect(await styles(page, 'Actions')).toMatchObject({ flexDirection: 'column', justifyContent: 'start', alignItems: 'end' });
   // Space between keeps the gap: CSS uses it as the least space.
-  await layout.getByLabel('Spacing').selectOption('space-between');
+  await layout.getByLabel('Justify content').selectOption('space-between');
   await expect(layout.getByText('Gap (at least)')).toBeVisible();
   expect(await styles(page, 'Actions')).toMatchObject({ justifyContent: 'space-between', gap: 'var(--space-3)' });
   await layout.getByLabel('Wrap').check();
@@ -71,12 +71,51 @@ test('layout: direction, the alignment pad, spacing with a gap, wrap and grid co
   await expect(layout.getByRole('button', { name: 'Grid' })).toHaveAttribute('title', /display: grid/);
 });
 
+test('the Justify and Align menus list real CSS values and follow the pad', async ({ page }) => {
+  await open(page);
+  await select(page, 'Actions');
+  await design(page);
+  const layout = page.getByTestId('design-layout');
+  const justify = layout.getByLabel('Justify content');
+  const align = layout.getByLabel('Align items');
+  // Every option is a value the browser accepts for the property the menu is named after.
+  const refused = async (label: string, prop: string) =>
+    page.getByLabel(label, { exact: true }).evaluate((el, p) => [...(el as HTMLSelectElement).options].map((o) => o.value).filter((v) => !CSS.supports(p, v)), prop);
+  expect(await refused('Justify content', 'justify-content')).toEqual([]);
+  expect(await refused('Align items', 'align-items')).toEqual([]);
+
+  await layout.getByRole('button', { name: 'Align bottom center' }).click();
+  await expect(justify).toHaveValue('center');
+  await expect(align).toHaveValue('end');
+  await align.selectOption('baseline');
+  await justify.selectOption('end');
+  expect(await styles(page, 'Actions')).toMatchObject({ justifyContent: 'end', alignItems: 'baseline' });
+  // With nothing set they show what the browser does, and a value not on the list as it is.
+  await setStyles(page, 'Actions', { justifyContent: null, alignItems: null });
+  await expect(justify).toHaveValue('start');
+  await expect(align).toHaveValue('stretch');
+  await setStyles(page, 'Actions', { justifyContent: 'flex-end' });
+  await expect(justify.locator('option:checked')).toHaveText('Flex end');
+  await setStyles(page, 'Actions', { justifyContent: null, flexDirection: 'row-reverse' });
+  await expect(justify.locator('option:checked')).toHaveText('Flex start');
+
+  // A grid places items in their cells with justify-items, one direction at a time.
+  await select(page, 'Features');
+  expect(await refused('Justify items', 'justify-items')).toEqual([]);
+  await expect(layout.getByLabel('Justify content')).toHaveCount(0);
+  await layout.getByLabel('Justify items').selectOption('center');
+  const grid = await styles(page, 'Features');
+  expect(grid).toMatchObject({ justifyItems: 'center' });
+  expect(grid).not.toHaveProperty('alignItems');
+  await expect(align).toHaveValue('stretch');
+});
+
 test('the alignment pad shows where items really sit, in reversed lines too', async ({ page }) => {
   await open(page);
   await select(page, 'Actions');
   await design(page);
   await setStyles(page, 'Actions', { height: '120px' });
-  const pressed = page.getByRole('group', { name: 'Align items' }).locator('[aria-pressed="true"]');
+  const pressed = page.getByRole('group', { name: 'Alignment' }).locator('[aria-pressed="true"]');
   /** Where the buttons are in their frame, read from the page. */
   const drawn = () =>
     page.evaluate(() => {
