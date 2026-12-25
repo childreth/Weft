@@ -1,5 +1,5 @@
 import { createElement, memo, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type CSSProperties, type ReactElement } from 'react';
-import { VOID_TAGS, defaultSlotName, instanceTree, storybookSlots, type SceneLookup, type SceneNode, type SceneTree } from '@weft/core';
+import { VOID_TAGS, defaultSlotName, instanceTree, storybookSlots, withoutOverlaps, type SceneLookup, type SceneNode, type SceneTree } from '@weft/core';
 import { displaySrc } from '../editor/assets';
 import { doc, history, run, scene, useChildren, useComponentVersion, useNode, useSlotVersion } from '../editor/editor';
 import { useEditor, type EditingProp } from '../editor/store';
@@ -28,7 +28,8 @@ function registerRef(id: string): RefCleanup {
 }
 
 function toStyle(node: Pick<SceneNode, 'styles' | 'hidden'>, isRoot: boolean): CSSProperties {
-  const style: CSSProperties = { ...node.styles } as CSSProperties;
+  // React updates styles one property at a time, so a shorthand and a longhand for the same side can't both be there.
+  const style: CSSProperties = { ...withoutOverlaps(node.styles) } as CSSProperties;
   if (isRoot) {
     style.width = '100%';
     style.height = '100%';

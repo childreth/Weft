@@ -1,0 +1,212 @@
+import { expect, test, type Page } from '@playwright/test';
+
+async function open(page: Page) {
+  await page.goto('/?ephemeral');
+  await page.waitForFunction(() => window.weft?.scene.nodes.size > 0);
+}
+
+const select = (page: Page, ...names: string[]) =>
+  page.evaluate((ns) => {
+    const { doc, editor } = window.weft;
+    editor.getState().select(ns.map((name) => doc.getNodes().find((n) => n.name === name)!.id));
+  }, names);
+const styles = (page: Page, name: string) => page.evaluate((n) => ({ ...window.weft.doc.getNodes().find((x) => x.name === n)!.styles }), name);
+const setStyles = (page: Page, name: string, next: Record<string, string | null>) =>
+  page.evaluate(([n, s]) => window.weft.doc.updateNode(window.weft.doc.getNodes().find((x) => x.name === n)!.id, { styles: s }), [name, next] as const);
+const design = (page: Page) => page.getByRole('button', { name: 'Design', exact: true }).click();
+async function type(page: Page, label: string, value: string) {
+  const field = page.getByLabel(label, { exact: true });
+  await field.fill(value);
+  await field.press('Enter');
+}
+
+test('the Design view shows the same styles as the CSS view, and is remembered', async ({ page }) => {
+  await open(page);
+  await select(page, 'Read the docs');
+  const before = await styles(page, 'Read the docs');
+  // The CSS view is the default.
+  await expect(page.locator('[data-style-prop="padding"]')).toBeVisible();
+  await design(page);
+  await expect(page.locator('[data-style-prop="padding"]')).toHaveCount(0);
+  await expect(page.getByLabel('Padding top and bottom', { exact: true })).toHaveValue('space-3');
+  await expect(page.getByLabel('Padding left and right', { exact: true })).toHaveValue('space-5');
+  await expect(page.getByRole('button', { name: 'Border color: outline-variant' })).toBeVisible();
+  // Every style is either in a control or listed.
+  await expect(page.getByTestId('design-more').getByRole('listitem')).toHaveText(['Font Family', 'Font Size', 'Font Weight', 'Line Height', 'Letter Spacing']);
+  // Looking changes nothing.
+  expect(await styles(page, 'Read the docs')).toEqual(before);
+
+  await page.reload();
+  await page.waitForFunction(() => window.weft?.scene.nodes.size > 0);
+  await select(page, 'Read the docs');
+  await expect(page.getByTestId('design-panel')).toBeVisible();
+  await page.getByTestId('design-more').getByRole('button', { name: 'Edit in CSS' }).click();
+  await expect(page.locator('[data-style-prop="padding"]')).toBeVisible();
+});
+
+test('layout: direction, the alignment pad, spacing with a gap, wrap and grid columns', async ({ page }) => {
+  await open(page);
+  await select(page, 'Actions');
+  await design(page);
+  const layout = page.getByTestId('design-layout');
+  await expect(layout.getByRole('button', { name: 'Row' })).toHaveAttribute('aria-pressed', 'true');
+  await layout.getByRole('button', { name: 'Align middle right' }).click();
+  expect(await styles(page, 'Actions')).toEqual({ display: 'flex', gap: 'var(--space-3)', justifyContent: 'end', alignItems: 'center' });
+  // In a column the same place is said with the other two properties.
+  await layout.getByRole('button', { name: 'Column' }).click();
+  await layout.getByRole('button', { name: 'Align top right' }).click();
+  expect(await styles(page, 'Actions')).toMatchObject({ flexDirection: 'column', justifyContent: 'start', alignItems: 'end' });
+  // Space between keeps the gap: CSS uses it as the least space.
+  await layout.getByLabel('Spacing').selectOption('space-between');
+  await expect(layout.getByText('Gap (at least)')).toBeVisible();
+  expect(await styles(page, 'Actions')).toMatchObject({ justifyContent: 'space-between', gap: 'var(--space-3)' });
+  await layout.getByLabel('Wrap').check();
+  await type(page, 'Gap between rows', '4');
+  expect(await styles(page, 'Actions')).toMatchObject({ flexWrap: 'wrap', gap: '4px var(--space-3)' });
+
+  await select(page, 'Features');
+  await expect(layout.getByLabel('Columns', { exact: true })).toHaveValue('3');
+  await type(page, 'Columns', '2');
+  expect(await styles(page, 'Features')).toMatchObject({ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' });
+  await expect(layout.getByRole('button', { name: 'Grid' })).toHaveAttribute('title', /display: grid/);
+});
+
+test('size: Fill, Hug and Fixed write the CSS that does it where the layer sits', async ({ page }) => {
+  await open(page);
+  await select(page, 'Get started');
+  await design(page);
+  const width = page.getByLabel('Width mode');
+  const box = () => page.evaluate(() => {
+    const { doc } = window.weft;
+    const el = document.querySelector('[data-artboard-id]')!.querySelector('.gf-artboard-host')!.shadowRoot!.querySelector<HTMLElement>(`[data-gf-id="${doc.getNodes().find((n) => n.name === 'Get started')!.id}"]`)!;
+    return el.offsetWidth;
+  });
+  await expect(width).toHaveValue('hug');
+  const hugged = await box();
+  await width.selectOption('fill');
+  expect(await styles(page, 'Get started')).toMatchObject({ flex: '1' });
+  await expect.poll(box).toBeGreaterThan(hugged * 2);
+  // Fixed starts from the size it has, so nothing jumps.
+  const filled = await box();
+  await width.selectOption('fixed');
+  const fixed = await styles(page, 'Get started');
+  expect(fixed).not.toHaveProperty('flex');
+  expect(fixed.width).toBe(`${filled}px`);
+  await type(page, 'Width', '200');
+  await expect.poll(box).toBe(200);
+  await width.selectOption('hug');
+  expect(await styles(page, 'Get started')).not.toHaveProperty('width');
+  await expect.poll(box).toBe(hugged);
+});
+
+test('spacing: one side changes without moving the others, however they were written', async ({ page }) => {
+  await open(page);
+  await setStyles(page, 'Hero visual', { padding: '8px', paddingLeft: '20px' });
+  await select(page, 'Hero visual');
+  await design(page);
+  // Uneven sides open one by one.
+  await expect(page.getByLabel('Padding left', { exact: true })).toHaveValue('20');
+  await type(page, 'Padding left', 'space-1');
+  const after = await styles(page, 'Hero visual');
+  expect(after).toMatchObject({ padding: '8px 8px 8px var(--space-1)' });
+  expect(after).not.toHaveProperty('paddingLeft');
+  await page.evaluate(() => window.weft.history.undo());
+  expect(await styles(page, 'Hero visual')).toMatchObject({ padding: '8px', paddingLeft: '20px' });
+
+  // A token from the list.
+  await page.getByRole('button', { name: 'Padding top: choose a token' }).click();
+  await page.getByTestId('token-picker').getByRole('option').filter({ hasText: '16px' }).click();
+  expect(await styles(page, 'Hero visual')).toMatchObject({ padding: 'var(--space-4) 8px 8px' , paddingLeft: '20px' });
+});
+
+test('fill, border, outline and corners', async ({ page }) => {
+  await open(page);
+  await select(page, 'Hero visual');
+  await design(page);
+  await page.getByRole('button', { name: '+ Gradient' }).click();
+  await page.getByRole('button', { name: 'Gradient 1: edit' }).click();
+  await type(page, 'Gradient 1 angle', '45');
+  await type(page, 'Stop 2 position', '80');
+  await page.getByRole('button', { name: 'Add border' }).click();
+  expect(await styles(page, 'Hero visual')).toMatchObject({
+    backgroundImage: 'linear-gradient(45deg, var(--color-primary), var(--color-tertiary) 80%)',
+    border: '1px solid var(--color-outline-variant)',
+  });
+  await page.getByRole('button', { name: 'Weight: edit each one' }).click();
+  for (const side of ['top', 'left', 'right']) await type(page, `Weight ${side}`, '0');
+  await type(page, 'Weight bottom', '3');
+  await page.getByLabel('Border style').selectOption('dashed');
+  await page.getByRole('button', { name: 'Add outline' }).click();
+  await type(page, 'Outline offset', '6');
+  await page.getByLabel('Corner shape').selectOption('squircle');
+  const drawn = await page.evaluate(() => {
+    const id = window.weft.doc.getNodes().find((n) => n.name === 'Hero visual')!.id;
+    const el = document.querySelector('.gf-artboard-host')!.shadowRoot!.querySelector(`[data-gf-id="${id}"]`)!;
+    const c = getComputedStyle(el);
+    return { bottom: `${c.borderBottomWidth} ${c.borderBottomStyle}`, top: c.borderTopWidth, outline: `${c.outlineWidth} ${c.outlineStyle} ${c.outlineOffset}` };
+  });
+  expect(drawn).toEqual({ bottom: '3px dashed', top: '0px', outline: '2px solid 6px' });
+  await page.screenshot({ path: 'test-results/m7-design-view.png' });
+
+  await page.getByRole('button', { name: 'Remove border' }).click();
+  await page.getByRole('button', { name: 'Remove outline' }).click();
+  await page.getByRole('button', { name: 'Remove gradient 1' }).click();
+  expect(await styles(page, 'Hero visual')).toEqual({
+    minHeight: '320px',
+    backgroundColor: 'var(--color-surface-container)',
+    borderRadius: 'var(--radius-xl)',
+    cornerShape: 'squircle',
+  });
+});
+
+test('several layers at once, in one undo step', async ({ page }) => {
+  await open(page);
+  await select(page, 'Get started', 'Read the docs');
+  await design(page);
+  await expect(page.getByRole('button', { name: 'Background color: Mixed' })).toBeVisible();
+  const before = [await styles(page, 'Get started'), await styles(page, 'Read the docs')];
+  await type(page, 'Padding left and right', '40');
+  for (const name of ['Get started', 'Read the docs']) expect(await styles(page, name)).toMatchObject({ padding: 'var(--space-3) 40px' });
+  await page.evaluate(() => window.weft.history.undo());
+  expect([await styles(page, 'Get started'), await styles(page, 'Read the docs')]).toEqual(before);
+});
+
+test('what it can not edit is said, not hidden', async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => {
+    const { doc } = window.weft;
+    const id = (name: string) => doc.getNodes().find((n) => n.name === name)!.id;
+    doc.updateNode(id('Hero visual'), { styles: { borderRadius: '40px / 10px', opacity: '0.5' }, breakpoints: { mobile: { display: 'none' } }, states: { hover: { opacity: '1' } } });
+    doc.updateNode(id('Actions'), { component: true });
+    doc.updateNode(id('Get started'), { bind: { styles: { backgroundColor: 'fill' } } });
+  });
+  await select(page, 'Hero visual');
+  await design(page);
+  await expect(page.getByTestId('design-corners')).toContainText('written in a way these controls can’t edit');
+  await expect(page.getByTestId('design-more').getByRole('listitem')).toHaveText(['Opacity', 'Mobile: 1 change', 'Hover: 1 change']);
+  await select(page, 'Get started');
+  await expect(page.getByTestId('design-fill')).toContainText('comes from the component prop “fill”');
+  await expect(page.getByRole('button', { name: /^Background color/ })).toHaveCount(0);
+});
+
+test('a layer with overlapping properties looks the same live as it does drawn fresh', async ({ page }) => {
+  await page.goto('/?ephemeral');
+  await page.waitForFunction(() => window.weft?.scene.nodes.size > 0);
+  const result = await page.evaluate(async () => {
+    const { doc } = window.weft;
+    const id = doc.getNodes().find((n) => n.name === 'Hero visual')!.id;
+    const el = () => document.querySelector('.gf-artboard-host')!.shadowRoot!.querySelector<HTMLElement>(`[data-gf-id="${id}"]`)!;
+    const paint = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const seen: string[] = [];
+    const step = async (styles: Record<string, string | null>) => {
+      doc.updateNode(id, { styles });
+      await paint();
+      seen.push(getComputedStyle(el()).padding);
+    };
+    await step({ padding: '8px', paddingLeft: '20px' });
+    await step({ padding: '10px' });
+    await step({ paddingLeft: null });
+    return seen;
+  });
+  expect(result).toEqual(['8px 8px 8px 20px', '10px 10px 10px 20px', '10px']);
+});

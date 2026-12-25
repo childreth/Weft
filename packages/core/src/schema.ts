@@ -171,6 +171,8 @@ export const STYLE_PROP_META = {
   borderTopRightRadius: { group: 'border', tokenGroups: ['radius'] },
   borderBottomRightRadius: { group: 'border', tokenGroups: ['radius'] },
   borderBottomLeftRadius: { group: 'border', tokenGroups: ['radius'] },
+  /** Experimental (Chrome): the shape borderRadius cuts, e.g. squircle. Other browsers draw round corners. */
+  cornerShape: { group: 'border', options: ['round', 'squircle', 'scoop', 'bevel', 'notch', 'square'] },
   borderTopWidth: { group: 'border' },
   borderRightWidth: { group: 'border' },
   borderBottomWidth: { group: 'border' },

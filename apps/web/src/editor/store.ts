@@ -20,6 +20,18 @@ export interface Collaborator {
   agent?: AgentPresenceView;
 }
 
+/** How the Inspector shows a layer's styles: friendly controls, or every CSS property. Both edit the same styles. */
+export type InspectorView = 'design' | 'css';
+
+const VIEW_KEY = 'weft.inspectorView';
+const storedView = (): InspectorView => {
+  try {
+    return localStorage.getItem(VIEW_KEY) === 'design' ? 'design' : 'css';
+  } catch {
+    return 'css';
+  }
+};
+
 export type FocusKind = 'read' | 'edit' | 'create' | 'text';
 
 /** What an agent is doing, as seen by this editor. Times are local `performance.now()`. */
@@ -86,6 +98,9 @@ interface EditorState {
   interacting: ReadonlySet<string>;
   /** A layer shown in one of its states (the Inspector's Preview), as if hovered, focused or pressed. */
   statePreview: { id: string; state: StateId } | null;
+  /** Remembered in this browser. */
+  inspectorView: InspectorView;
+  setInspectorView(view: InspectorView): void;
   setTool(tool: Tool): void;
   setContextMenu(menu: ContextMenuState | null): void;
   setCamera(camera: Camera): void;
@@ -128,6 +143,16 @@ export const useEditor = create<EditorState>()((set, get) => ({
   collapsed: new Set(),
   interacting: new Set(),
   statePreview: null,
+  inspectorView: storedView(),
+  // The preview's controls are in the CSS view: leaving it ends the preview.
+  setInspectorView: (inspectorView) => {
+    try {
+      localStorage.setItem(VIEW_KEY, inspectorView);
+    } catch {
+      // Not remembered, but still switched.
+    }
+    set({ inspectorView, ...(inspectorView === 'design' && { statePreview: null }) });
+  },
   setTool: (tool) => set({ tool }),
   setContextMenu: (contextMenu) => set({ contextMenu }),
   setCamera: (camera) => set({ camera }),
