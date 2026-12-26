@@ -4,6 +4,7 @@ import {
   SHRINKING_TAGS,
   describePatch,
   familyProps,
+  getStyleMeta,
   parentLayout,
   readFamily,
   writeFamily,
@@ -72,6 +73,7 @@ export const MEASURED: readonly StyleProp[] = [
   'marginTop', 'marginRight', 'marginBottom', 'marginLeft',
   'borderTopLeftRadius', 'borderTopRightRadius', 'borderBottomRightRadius', 'borderBottomLeftRadius',
   'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth',
+  'fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing', 'textAlign', 'textTransform', 'fontStyle', 'textDecorationLine', 'textWrap',
 ];
 
 export const round = (n: number) => String(Math.round(n * 100) / 100);
@@ -102,19 +104,35 @@ export function useMeasured(node: SceneNode | null): Measured | null {
   return measured;
 }
 
-/* Values as people type them: 16 for 16px, space-4 for var(--space-4). */
+/* Values as people type them: 16 for 16px, space-4 for var(--space-4), h1 for var(--font-size-h1) in a size. */
 
 export const TOKEN = /^var\(--([\w-]+)\)$/;
-export const showValue = (v: string) => TOKEN.exec(v)?.[1] ?? /^(-?[\d.]+)px$/.exec(v)?.[1] ?? v;
+/** What a type token's name starts with, which the field it's in already says. */
+const typePrefix = (prop?: StyleProp) => (prop && getStyleMeta(prop).group === 'type' && prop !== 'color' ? `${getStyleMeta(prop).tokenGroups?.[0]}-` : '');
+export const showValue = (v: string, prop?: StyleProp) => {
+  const token = TOKEN.exec(v)?.[1];
+  const prefix = typePrefix(prop);
+  if (token) return prefix && token.startsWith(prefix) ? token.slice(prefix.length) : token;
+  // A line height's plain number is a multiple of the text size, so its px has to show.
+  return prop === 'lineHeight' ? v : (/^(-?[\d.]+)px$/.exec(v)?.[1] ?? v);
+};
+/** A bare line height above this is meant in px: no one sets lines this many times the text size apart. */
+const MAX_LINE_MULTIPLE = 4;
 
 export function useReadValue(prop: StyleProp): (typed: string) => string | null {
   const tokens = useFlatTokens();
   return (typed) => {
     const text = typed.trim();
     if (!text) return null;
-    if (/^-?(\d+\.?\d*|\.\d+)$/.test(text)) return Number(text) === 0 ? '0' : `${Number(text)}px`;
+    if (/^-?(\d+\.?\d*|\.\d+)$/.test(text)) {
+      if (Number(text) === 0 || (prop === 'lineHeight' && Number(text) <= MAX_LINE_MULTIPLE)) return String(Number(text));
+      return `${Number(text)}px`;
+    }
+    // The same amount in a unit every browser takes: letter spacing in % is new.
+    if (prop === 'letterSpacing' && /^-?[\d.]+%$/.test(text)) return `${Number((parseFloat(text) / 100).toFixed(4))}em`;
     const name = `--${text.replace(/^--/, '')}`;
-    return tokenOptions(tokens, prop).some((t) => t.cssVar === name) ? `var(${name})` : text;
+    const token = tokenOptions(tokens, prop).find((t) => t.cssVar === name || t.cssVar === `--${typePrefix(prop)}${text}`);
+    return token ? `var(${token.cssVar})` : text;
   };
 }
 
@@ -161,13 +179,13 @@ export function ValueField({ label, prefix, prop, value, placeholder, css, onSet
   const read = useReadValue(prop);
   const tokens = useFlatTokens();
   const mixed = value === MIXED;
-  const shown = typeof value === 'string' ? showValue(value) : '';
+  const shown = typeof value === 'string' ? showValue(value, prop) : '';
   const isToken = typeof value === 'string' && TOKEN.test(value);
   return (
     <div className={`gf-dz-field${isToken ? ' is-token' : ''}`} title={css}>
       <span className="gf-dz-prefix" aria-hidden="true">{prefix}</span>
-      <CommitInput label={label} value={shown} mixed={mixed} placeholder={placeholder === undefined ? '' : showValue(placeholder)} onCommit={(v) => onSet(read(v))} />
-      {isToken && placeholder && <span className="gf-dz-resolved">{showValue(placeholder)}</span>}
+      <CommitInput label={label} value={shown} mixed={mixed} placeholder={placeholder === undefined ? '' : showValue(placeholder, prop)} onCommit={(v) => onSet(read(v))} />
+      {isToken && placeholder && <span className="gf-dz-resolved">{showValue(placeholder, prop)}</span>}
       {tokenOptions(tokens, prop).length > 0 && (
         <button type="button" className="gf-dz-token" aria-label={`${label}: choose a token`} aria-expanded={open === id} onClick={() => setOpen(open === id ? null : id)}>
           <Icon d="M8 3 13 8 8 13 3 8z" />
@@ -178,12 +196,14 @@ export function ValueField({ label, prefix, prop, value, placeholder, css, onSet
   );
 }
 
-export function ColorField({ label, prop, value, inherited, css, onSet, onRemove }: {
+export function ColorField({ label, prop, value, inherited, unset, css, onSet, onRemove }: {
   label: string;
   prop: StyleProp;
   value: Value;
   /** The color it has from the layers around it when it sets none. */
   inherited?: string;
+  /** What to call the color it has when it sets none. */
+  unset?: string;
   css: string;
   onSet(value: string): void;
   onRemove?(): void;
@@ -191,7 +211,7 @@ export function ColorField({ label, prop, value, inherited, css, onSet, onRemove
   const id = useId();
   const { open, setOpen } = useContext(PickerContext);
   const mixed = value === MIXED;
-  const text = mixed ? 'Mixed' : value === undefined ? (inherited ? 'Inherited' : 'Not set') : showValue(value).replace(/^color-/, '');
+  const text = mixed ? 'Mixed' : value === undefined ? (unset ?? (inherited ? 'Inherited' : 'Not set')) : showValue(value).replace(/^color-/, '');
   return (
     <>
       <button

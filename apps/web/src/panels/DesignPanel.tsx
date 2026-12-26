@@ -60,6 +60,7 @@ import {
 } from './designControls';
 import { MIXED, commonValue } from './multiSelect';
 import { styleLabel } from './StylePicker';
+import { TypeSection, typeProps } from './DesignType';
 
 /**
  * The Inspector's Design view: the same styles as the CSS view, through
@@ -661,9 +662,9 @@ function shownProps(node: SceneNode, container: boolean, measured: Measured | nu
   const shown = new Set<StyleProp>([
     ...familyProps('padding', 'border', 'outline', 'radius'),
     'outlineOffset', 'cornerShape', 'backgroundColor', 'backgroundImage',
+    ...typeProps(node),
   ]);
   const add = (...props: StyleProp[]) => props.forEach((p) => shown.add(p));
-  if (node.type === 'text') add('color');
   if (!node.frame) {
     add('width', 'height', 'minWidth', 'maxWidth', 'minHeight', 'maxHeight', ...familyProps('margin'));
     const { layout } = sizeContext(node);
@@ -707,18 +708,25 @@ function MoreSection({ container }: { container: boolean }) {
   );
 }
 
+const NO_TEXT_TAGS: ReadonlySet<string> = new Set(['img', 'hr', 'weft-3d']);
+
 export function DesignPanel({ nodes, apply }: { nodes: readonly SceneNode[]; apply(patchFor: PatchFor): void }) {
   const measured = useMeasured(nodes.length === 1 ? nodes[0]! : null);
   // Layers that hold others arrange them; text, images and Storybook components don't.
   const container = nodes.every((n) => n.type === 'frame' && !VOID_TAGS.has(n.tag) && !n.storybook);
   const artboard = nodes.every((n) => !!n.frame);
+  const isText = nodes.every((n) => n.type === 'text');
+  // Boxes pass their type on to the layers inside; images and lines have none.
+  const holdsText = !isText && nodes.every((n) => !NO_TEXT_TAGS.has(n.tag));
   return (
     <PanelContext.Provider value={{ nodes, apply, measured }}>
       <div className="gf-dz" data-testid="design-panel">
         {nodes.some((n) => n.instance) && <p className="gf-dz-note is-block">What you set here changes this instance only, over its component’s own styles.</p>}
+        {isText && <TypeSection />}
         {container && <LayoutSection />}
         {nodes.every((n) => !n.frame) && <SizeSection />}
         <SpacingSection artboard={artboard} />
+        {holdsText && <TypeSection />}
         <FillSection />
         <BorderSection />
         <OutlineSection />

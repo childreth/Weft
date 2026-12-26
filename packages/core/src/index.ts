@@ -9,6 +9,7 @@ export * from './typography';
 export * from './style-families';
 export * from './sizing';
 export * from './paint-layers';
+export * from './text-lines';
 export * from './defaults';
 export { defaultTokens } from './default-tokens';
 export { seedLandingPage } from './seed';
