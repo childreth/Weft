@@ -442,42 +442,65 @@ function Arrange({ flow }: { flow: 'row' | 'column' | 'grid' }) {
   const cross = { family: 'items', cell: 'align' } as const;
   const [x, y] = flow === 'column' ? [cross, along] : [along, cross];
   const alongValue = cellsValue(nodes, along.family, [along.cell]);
-  const crossValue = cellsValue(nodes, cross.family, [cross.cell]);
   const spread = !grid && typeof alongValue === 'string' && alongValue.startsWith('space-') ? alongValue : null;
   const isStretched = (v: Value) => v === undefined || v === 'stretch' || v === 'normal';
-  // Items that stretch, or are spread out, sit at all three places along that axis.
-  const stretches = { x: flow === 'row' ? false : isStretched(flow === 'grid' ? alongValue : crossValue), y: flow !== 'column' && isStretched(crossValue) };
+  const isSpread = (v: Value) => typeof v === 'string' && v.startsWith('space-');
   // Per layer: the same value is another place in a layer whose line is reversed.
   const places = nodes.map((n) => {
     const { direction = measured?.flexDirection ?? '', wrap = '' } = readFamily('flow', n.styles) ?? {};
     const justify = readFamily(along.family, n.styles)?.justify;
     const align = readFamily('items', n.styles)?.align;
     const reversed = !grid && direction.endsWith('-reverse');
+    const wrapped = !grid && wrap.startsWith('wrap');
+    // Once a layer wraps, `align-content` says where its lines go, and by default
+    // they share out the spare room; `align-items` only places items in their line.
+    const lines = wrapped ? readFamily('content', n.styles)?.align : undefined;
     // Items start their line when nothing says otherwise.
     const atStart = !grid && (justify === undefined || justify === 'normal');
     return {
       along: placeOf(atStart ? 'flex-start' : justify, reversed),
-      cross: placeOf(align, !grid && wrap === 'wrap-reverse'),
+      cross: placeOf(isStretched(lines) ? align : lines, !grid && wrap === 'wrap-reverse'),
+      stretched: isStretched(align) && isStretched(lines),
+      spread: isSpread(lines),
+      wrapped,
+      // Lines sit further apart than the gap when there's room to spare.
+      loose: wrapped && (isSpread(lines) || (isStretched(lines) && !isStretched(align))),
       // What the menus show: the value it has, or what the browser does without one.
       justify: atStart ? (reversed ? 'flex-start' : 'start') : isStretched(justify) && grid ? 'stretch' : justify,
       align: isStretched(align) ? 'stretch' : align,
+      lines: isStretched(lines) ? 'stretch' : lines,
     };
   });
+  // Items that stretch, or are spread out, sit at all three places along that axis.
+  const stretched = places.every((p) => p.stretched);
+  const stretches = { x: grid ? isStretched(alongValue) : flow === 'column' && stretched, y: flow !== 'column' && stretched };
+  const linesSpread = places.every((p) => p.spread);
+  const spreads = { x: flow === 'column' ? linesSpread : !!spread, y: flow === 'column' ? !!spread : linesSpread };
   const shared = (axis: 'along' | 'cross') => {
     const place = commonValue(places.map((p) => p[axis]));
     return place === MIXED ? undefined : place;
   };
   const [alongPlace, crossPlace] = [shared('along'), shared('cross')];
   const at = { x: x === along ? alongPlace : crossPlace, y: y === along ? alongPlace : crossPlace };
-  const wraps = cellsValue(nodes, 'flow', ['wrap']);
-  const twoGaps = grid || wraps === 'wrap' || cellsValue(nodes, 'gap', ['row', 'column']) === MIXED;
+  const wraps = places.every((p) => p.wrapped);
+  const twoGaps = grid || wraps || cellsValue(nodes, 'gap', ['row', 'column']) === MIXED;
 
   const place = (n: SceneNode, px: Place, py: Place): StylePatch => {
     const [alongTo, crossTo] = flow === 'column' ? [py, px] : [px, py];
     if (grid) return writeFamily('items', n.styles, { align: py, justify: px }) ?? {};
+    const { wrap = '' } = readFamily('flow', n.styles) ?? {};
+    const lines = wrap.startsWith('wrap') && !isSpread(readFamily('content', n.styles)?.align);
     return {
-      ...(spread ? {} : writeFamily('content', n.styles, { justify: alongTo })),
+      ...writeFamily('content', n.styles, { ...(!spread && { justify: alongTo }), ...(lines && { align: crossTo }) }),
       ...writeFamily('items', n.styles, { align: crossTo }),
+    };
+  };
+  /** Wrapping keeps the lines together, the gap apart, where the items were; left alone, CSS would share spare room between them. */
+  const setWrap = (n: SceneNode, on: boolean): StylePatch => {
+    const lines = readFamily('content', n.styles)?.align;
+    return {
+      ...writeFamily('flow', n.styles, { wrap: on ? 'wrap' : 'nowrap' }),
+      ...(on ? lines === undefined && writeFamily('content', n.styles, { align: placeOf(readFamily('items', n.styles)?.align) ?? 'start' }) : lines !== undefined && writeFamily('content', n.styles, { align: null })),
     };
   };
   const gapField = (cells: readonly string[], prop: StyleProp, label: string, turn: number) => (
@@ -520,8 +543,8 @@ function Arrange({ flow }: { flow: 'row' | 'column' | 'grid' }) {
           <div className="gf-dz-pad" role="group" aria-label="Alignment" data-stretch-x={stretches.x || undefined} data-stretch-y={stretches.y || undefined}>
             {PLACES.flatMap((py) =>
               PLACES.map((px) => {
-                const onX = at.x === px || stretches.x || (spread && flow === 'row');
-                const onY = at.y === py || stretches.y || (spread && flow === 'column');
+                const onX = at.x === px || stretches.x || spreads.x;
+                const onY = at.y === py || stretches.y || spreads.y;
                 const words = { start: ['left', 'top'], center: ['center', 'middle'], end: ['right', 'bottom'] } as const;
                 return (
                   <button
@@ -555,16 +578,26 @@ function Arrange({ flow }: { flow: 'row' | 'column' | 'grid' }) {
               onPick={(v) => apply((n) => writeFamily(cross.family, n.styles, { [cross.cell]: v }) ?? {})}
             />
             {!grid && (
-              <label className="gf-dz-check" title={describePatch(writeFamily('flow', first.styles, { wrap: wraps === 'wrap' ? 'nowrap' : 'wrap' }) ?? {})}>
-                <input type="checkbox" checked={wraps === 'wrap'} onChange={(e) => apply((n) => writeFamily('flow', n.styles, { wrap: e.target.checked ? 'wrap' : 'nowrap' }) ?? {})} />
+              <label className="gf-dz-check" title={describePatch(setWrap(first, !wraps))}>
+                <input type="checkbox" checked={wraps} onChange={(e) => apply((n) => setWrap(n, e.target.checked))} />
                 Wrap
               </label>
+            )}
+            {wraps && (
+              <Choice
+                label="Align content"
+                prefix="Align content"
+                value={commonValue(places.map((p) => p.lines))}
+                options={named(['stretch', ...PLACES, ...SPREADS])}
+                css={familyCSS(first, 'content', ['align'])}
+                onPick={(v) => apply((n) => writeFamily('content', n.styles, { align: v }) ?? {})}
+              />
             )}
           </div>
         </div>
       </Editable>
       <Editable what="Gap" families={['gap']}>
-        <Fields label={spread ? 'Gap (at least)' : 'Gap'}>
+        <Fields label={spread || places.some((p) => p.loose) ? 'Gap (at least)' : 'Gap'}>
           {twoGaps
             ? [gapField(['column'], 'columnGap', 'Gap between columns', 0), gapField(['row'], 'rowGap', 'Gap between rows', 90)]
             : gapField(['row', 'column'], 'gap', 'Gap', flow === 'column' ? 90 : 0)}
@@ -940,6 +973,7 @@ function shownProps(node: SceneNode, container: boolean, measured: Measured | nu
   if (flow) add('display');
   if (flow === 'grid') add('gridTemplateColumns', 'gridTemplateRows', ...familyProps('items', 'gap'));
   if (flow === 'row' || flow === 'column') add('justifyContent', 'alignItems', ...familyProps('flow', 'gap'));
+  if ((flow === 'row' || flow === 'column') && readFamily('flow', node.styles)?.wrap?.startsWith('wrap')) add('alignContent', 'placeContent');
   return shown;
 }
 

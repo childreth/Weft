@@ -148,6 +148,59 @@ test('the alignment pad shows where items really sit, in reversed lines too', as
   expect(await drawn()).toBe('Align top left');
 });
 
+test('wrapped lines stay the gap apart in a taller layer, and move together', async ({ page }) => {
+  await open(page);
+  await setStyles(page, 'Actions', { alignItems: 'start', width: '180px', height: '300px', gap: '8px' });
+  await select(page, 'Actions');
+  await design(page);
+  const layout = page.getByTestId('design-layout');
+  const lines = layout.getByLabel('Align content');
+  const pressed = page.getByRole('group', { name: 'Alignment' }).locator('[aria-pressed="true"]');
+  /** Room above the first line, between the two, and below the last. */
+  const room = () =>
+    page.evaluate(() => {
+      const { doc } = window.weft;
+      const frame = doc.getNodes().find((n) => n.name === 'Actions')!;
+      const root = document.querySelector('.gf-artboard-host')!.shadowRoot!;
+      const box = (id: string) => root.querySelector(`[data-gf-id="${id}"]`)!.getBoundingClientRect();
+      const scale = box(frame.id).height / 300;
+      const [a, b] = doc.getChildren(frame.id).map((n) => box(n.id));
+      return [a!.top - box(frame.id).top, b!.top - a!.bottom, box(frame.id).bottom - b!.bottom].map((v) => Math.round(v / scale));
+    });
+
+  await expect(lines).toHaveCount(0);
+  await layout.getByLabel('Wrap').check();
+  expect(await styles(page, 'Actions')).toMatchObject({ flexWrap: 'wrap', alignContent: 'start', alignItems: 'start' });
+  await expect(lines).toHaveValue('start');
+  await expect.poll(async () => (await room()).slice(0, 2)).toEqual([0, 8]);
+  // The pad moves the lines as one.
+  await layout.getByRole('button', { name: 'Align bottom left' }).click();
+  await expect.poll(async () => (await room()).slice(1)).toEqual([8, 0]);
+  await layout.getByRole('button', { name: 'Align middle left' }).click();
+  await expect.poll(async () => { const [top, gap, bottom] = await room(); return gap === 8 && Math.abs(top! - bottom!) <= 1; }).toBe(true);
+  await expect(pressed).toHaveAttribute('aria-label', 'Align middle left');
+
+  // Every option is real, and spreading the lines is still there to choose.
+  expect(await lines.evaluate((el) => [...(el as HTMLSelectElement).options].map((o) => o.value).filter((v) => !CSS.supports('align-content', v)))).toEqual([]);
+  await expect(layout.getByText('Gap', { exact: true })).toBeVisible();
+  for (const v of ['space-evenly', 'space-between']) await lines.selectOption(v);
+  await expect(layout.getByText('Gap (at least)')).toBeVisible();
+  await expect.poll(async () => { const [top, gap, bottom] = await room(); return top === 0 && bottom === 0 && gap! > 100; }).toBe(true);
+  await expect(pressed).toHaveCount(3);
+
+  // A layer that wraps without saying where its lines go shows what CSS does, and one click settles it.
+  await setStyles(page, 'Actions', { alignContent: null, alignItems: 'start' });
+  await expect(lines).toHaveValue('stretch');
+  await expect(layout.getByText('Gap (at least)')).toBeVisible();
+  await layout.getByRole('button', { name: 'Align top left' }).click();
+  await expect.poll(async () => (await room()).slice(0, 2)).toEqual([0, 8]);
+
+  await layout.getByLabel('Wrap').uncheck();
+  expect(await styles(page, 'Actions')).not.toHaveProperty('alignContent');
+  await page.evaluate(() => window.weft.history.undo());
+  expect(await styles(page, 'Actions')).toMatchObject({ flexWrap: 'wrap', alignContent: 'start' });
+});
+
 test('size: Fill, Hug and Fixed write the CSS that does it where the layer sits', async ({ page }) => {
   await open(page);
   await select(page, 'Get started');
