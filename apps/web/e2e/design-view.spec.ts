@@ -188,7 +188,7 @@ test('wrapped lines stay the gap apart in a taller layer, and move together', as
   await expect(pressed).toHaveAttribute('aria-label', 'Align bottom left');
   await layout.getByLabel('Align items').selectOption('start');
   expect(await styles(page, 'Actions')).toMatchObject({ alignContent: 'end', alignItems: 'start' });
-  await expect(layout.getByText('Within each row. Only shows if items differ in height.')).toBeVisible();
+  await expect(layout.locator('label', { hasText: 'Align items' })).toHaveAttribute('title', 'Within each row. Only shows if items differ in height.\nalign-items: start');
 
   // Every option is real, and spreading the lines is still there to choose.
   expect(await lines.evaluate((el) => [...(el as HTMLSelectElement).options].map((o) => o.value).filter((v) => !CSS.supports('align-content', v)))).toEqual([]);

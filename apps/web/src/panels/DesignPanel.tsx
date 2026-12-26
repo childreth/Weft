@@ -523,7 +523,7 @@ function Arrange({ flow }: { flow: 'row' | 'column' | 'grid' }) {
       value={commonValue(places.map((p) => p.align))}
       // Items in a column have no shared line of text to sit on.
       options={named(['stretch', ...PLACES, ...(flow === 'column' ? [] : ['baseline'])])}
-      css={familyCSS(first, cross.family, [cross.cell])}
+      css={`${wraps ? `Within each ${flow}. Only shows if items differ in ${flow === 'column' ? 'width' : 'height'}.\n` : ''}${familyCSS(first, cross.family, [cross.cell])}`}
       onPick={(v) => apply((n) => writeFamily(cross.family, n.styles, { [cross.cell]: v }) ?? {})}
     />
   );
@@ -598,12 +598,7 @@ function Arrange({ flow }: { flow: 'row' | 'column' | 'grid' }) {
                 Wrap
               </label>
             )}
-            {wraps && (
-              <>
-                {alignItems}
-                <p className="gf-dz-note">Within each {flow}. Only shows if items differ in {flow === 'column' ? 'width' : 'height'}.</p>
-              </>
-            )}
+            {wraps && alignItems}
           </div>
         </div>
       </Editable>
