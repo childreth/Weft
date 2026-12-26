@@ -83,6 +83,8 @@ interface EditorState {
   camera: Camera;
   selection: string[];
   hoveredId: string | null;
+  /** Layers the Inspector is pointing out on the canvas (the ones using a color). */
+  highlighted: readonly string[];
   editingTextId: string | null;
   editingProp: EditingProp | null;
   /** Briefly highlights and scrolls a prop row in the Inspector (e.g. after double-clicking a bound layer on an instance). */
@@ -108,6 +110,7 @@ interface EditorState {
   zoomAt(px: number, py: number, factor: number): void;
   select(ids: string[]): void;
   setHovered(id: string | null): void;
+  setHighlighted(ids: readonly string[]): void;
   setEditingText(id: string | null): void;
   setEditingProp(editing: EditingProp | null): void;
   focusProp(instanceId: string, propName: string): void;
@@ -132,6 +135,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
   camera: { x: 80, y: 80, zoom: 0.6 },
   selection: [],
   hoveredId: null,
+  highlighted: [],
   editingTextId: null,
   editingProp: null,
   focusedProp: null,
@@ -170,6 +174,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
       ...(s.focusedProp && !selection.includes(s.focusedProp.instanceId) && { focusedProp: null }),
     })),
   setHovered: (hoveredId) => set({ hoveredId }),
+  setHighlighted: (highlighted) => set({ highlighted }),
   setEditingText: (editingTextId) => set({ editingTextId }),
   setEditingProp: (editingProp) => set({ editingProp }),
   focusProp: (instanceId, propName) => set((s) => ({ focusedProp: { instanceId, propName, seq: (s.focusedProp?.seq ?? 0) + 1 } })),

@@ -115,6 +115,26 @@ const buildLine = (w: string, s: string, c: string) => {
 const line = (prop: StyleProp, side: string) =>
   family(prop, [`${side}Width`, `${side}Style`, `${side}Color`], parseLine, ([w, s, c]) => buildLine(w!, s!, c!));
 
+const DECORATION_LINES = ['underline', 'overline', 'line-through'];
+
+/** `underline wavy red 2px`, in any order; several lines stay one cell (`underline line-through`). */
+function parseDecoration(parts: string[]): [string, string, string, string] | null {
+  const lines: string[] = [];
+  let style: string | undefined;
+  let color: string | undefined;
+  let thickness: string | undefined;
+  for (const part of parts) {
+    if (DECORATION_LINES.includes(part) || part === 'none') lines.push(part);
+    else if (/^(solid|double|dotted|dashed|wavy)$/.test(part) && style === undefined) style = part;
+    else if (/^(auto|from-font|[+-]?(\d+\.?\d*|\.\d+)([a-z]+|%)?|(calc|min|max|clamp)\(.*\))$/.test(part) && thickness === undefined) thickness = part;
+    else if (/^var\(/i.test(part) && !/^var\(--color-/i.test(part)) return null;
+    else if (color === undefined) color = part;
+    else return null;
+  }
+  if (!parts.length || (lines.includes('none') && lines.length > 1)) return null;
+  return [lines.join(' ') || 'none', style ?? 'solid', color ?? 'currentcolor', thickness ?? 'auto'];
+}
+
 export const SIDES = ['top', 'right', 'bottom', 'left'] as const;
 export const CORNERS = ['topLeft', 'topRight', 'bottomRight', 'bottomLeft'] as const;
 export type Side = (typeof SIDES)[number];
@@ -171,6 +191,15 @@ const FAMILIES = {
     ]),
   ],
   outline: [family('outline', ['width', 'style', 'color'], parseLine, ([w, s, c]) => buildLine(w!, s!, c!))],
+  decoration: [
+    family('textDecoration', ['line', 'style', 'color', 'thickness'], parseDecoration, ([l, s, c, t]) =>
+      [l, ...(s === 'solid' ? [] : [s]), ...(/^currentcolor$/i.test(c!) ? [] : [c]), ...(t === 'auto' ? [] : [t])].join(' '),
+    ),
+    family('textDecorationLine', ['line'], (p) => (p.length ? [p.join(' ')] : null), ([l]) => l!),
+    one('textDecorationStyle', 'style'),
+    one('textDecorationColor', 'color'),
+    one('textDecorationThickness', 'thickness'),
+  ],
   inset: [four('inset', SIDES), two('insetBlock', 'top', 'bottom'), two('insetInline', 'left', 'right'), ...SIDES.map((s) => one(s, s))],
   overflow: [two('overflow', 'x', 'y'), one('overflowX', 'x'), one('overflowY', 'y')],
   gap: [two('gap', 'row', 'column'), one('rowGap', 'row'), one('columnGap', 'column')],

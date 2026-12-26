@@ -31,8 +31,9 @@ test('the Design view shows the same styles as the CSS view, and is remembered',
   await expect(page.getByLabel('Padding top and bottom', { exact: true })).toHaveValue('space-3');
   await expect(page.getByLabel('Padding left and right', { exact: true })).toHaveValue('space-5');
   await expect(page.getByRole('button', { name: 'Border color: outline-variant' })).toBeVisible();
-  // Every style is either in a control or listed.
-  await expect(page.getByTestId('design-more').getByRole('listitem')).toHaveText(['Font Family', 'Font Size', 'Font Weight', 'Line Height', 'Letter Spacing']);
+  await expect(page.getByLabel('Font size', { exact: true })).toHaveValue('label');
+  // Every style is in a control, so nothing is left to list.
+  await expect(page.getByTestId('design-more')).toHaveCount(0);
   // Looking changes nothing.
   expect(await styles(page, 'Read the docs')).toEqual(before);
 
@@ -40,6 +41,8 @@ test('the Design view shows the same styles as the CSS view, and is remembered',
   await page.waitForFunction(() => window.weft?.scene.nodes.size > 0);
   await select(page, 'Read the docs');
   await expect(page.getByTestId('design-panel')).toBeVisible();
+  await setStyles(page, 'Read the docs', { opacity: '0.9' });
+  await expect(page.getByTestId('design-more').getByRole('listitem')).toHaveText(['Opacity']);
   await page.getByTestId('design-more').getByRole('button', { name: 'Edit in CSS' }).click();
   await expect(page.locator('[data-style-prop="padding"]')).toBeVisible();
 });

@@ -5,6 +5,7 @@ import { useDocFonts, useDocTokens } from '../editor/fonts';
 import { Row } from './controls';
 
 const RESULTS = 8;
+const NO_CHOICES: readonly FontChoice[] = [];
 
 /** The token a font is used through. */
 export const fontVar = (family: string) => `var(--font-family-${fontSlug(family)})`;
@@ -14,28 +15,45 @@ export function fontForValue(value: string, fonts: readonly DocumentFont[]): Doc
   return fonts.find((f) => value.trim() === fontVar(f.family));
 }
 
+/** A font to offer that isn't a family by name, like a font role. */
+export interface FontChoice {
+  label: string;
+  detail: string;
+  value: string;
+}
+
 /**
  * Searchable list of the document's fonts and the bundled Google Fonts
  * catalog. Picking a catalog font adds it to the document first; `onPick`
- * gets the family. Both happen in one undo step.
+ * gets the family. Both happen in one undo step. `choices` go first, and
+ * `onChoose` gets the value of the one picked.
  */
-export function FontPicker({ onPick, label, autoFocus }: { onPick(family: string): void; label: string; autoFocus?: boolean }) {
+export function FontPicker({ onPick, label, autoFocus, choices = NO_CHOICES, onChoose, onClose }: {
+  onPick(family: string): void;
+  label: string;
+  autoFocus?: boolean;
+  choices?: readonly FontChoice[];
+  onChoose?(value: string): void;
+  onClose?(): void;
+}) {
   const fonts = useDocFonts();
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
 
   const options = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const inDoc = fonts.filter((f) => f.family.toLowerCase().includes(q)).map((f) => ({ family: f.family, inDoc: true, detail: f.weights.join(' ') }));
+    const inDoc = fonts.filter((f) => f.family.toLowerCase().includes(q)).map((f) => ({ family: f.family, detail: `In document · ${f.weights.join(' ')}` }));
     const have = new Set(fonts.map((f) => f.family));
     const catalog = searchFonts(q, { limit: RESULTS + inDoc.length })
       .filter((f) => !have.has(f.family))
       .slice(0, RESULTS)
-      .map((f) => ({ family: f.family, inDoc: false, detail: f.category }));
-    return [...inDoc, ...catalog];
-  }, [fonts, query]);
+      .map((f) => ({ family: f.family, detail: f.category as string }));
+    const offered = choices.filter((c) => `${c.label} ${c.detail}`.toLowerCase().includes(q)).map((c) => ({ family: c.label, detail: c.detail, value: c.value }));
+    return [...offered, ...inDoc, ...catalog] as Array<{ family: string; detail: string; value?: string }>;
+  }, [fonts, query, choices]);
 
-  const pick = (family: string) => {
+  const pick = ({ family, value }: (typeof options)[number]) => {
+    if (value !== undefined) return onChoose?.(value);
     history.beginGesture();
     try {
       if (!doc.fonts.has(family)) run(() => doc.addFonts([{ family }]));
@@ -52,7 +70,10 @@ export function FontPicker({ onPick, label, autoFocus }: { onPick(family: string
       setActive((i) => Math.max(0, Math.min(options.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1))));
     } else if (e.key === 'Enter' && options[active]) {
       e.preventDefault();
-      pick(options[active]!.family);
+      pick(options[active]!);
+    } else if (e.key === 'Escape' && onClose) {
+      e.preventDefault();
+      onClose();
     }
   };
 
@@ -74,18 +95,19 @@ export function FontPicker({ onPick, label, autoFocus }: { onPick(family: string
       <ul className="gf-font-options" role="listbox" aria-label="Fonts">
         {options.map((o, i) => (
           <li
-            key={o.family}
+            key={o.value ?? o.family}
+            title={o.value}
             role="option"
             aria-selected={i === active}
             className={`gf-font-option${i === active ? ' is-active' : ''}`}
             onMouseEnter={() => setActive(i)}
             onMouseDown={(e) => {
               e.preventDefault();
-              pick(o.family);
+              pick(o);
             }}
           >
             <span className="gf-font-name">{o.family}</span>
-            <span className="gf-font-meta">{o.inDoc ? `In document · ${o.detail}` : o.detail}</span>
+            <span className="gf-font-meta">{o.detail}</span>
           </li>
         ))}
         {options.length === 0 && <li className="gf-font-meta gf-font-none">No fonts match “{query}”</li>}
