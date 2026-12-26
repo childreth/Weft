@@ -87,7 +87,7 @@ async function runtimeDataUrl(): Promise<string | undefined> {
   }
 }
 
-/** Downloads an artboard as a standalone HTML page (breakpoints as `@media`, Google Fonts linked, images inline). */
+/** Downloads an artboard as a standalone HTML page (styles as classes, breakpoints as `@media`, Google Fonts linked, images inline). */
 export async function exportArtboard(id: string) {
   // As drawn: an instance's images are in its component, which may be on another artboard.
   const assets = await collectAssets(flattenTree(doc.getExpandedTree(id)));
@@ -103,6 +103,6 @@ export async function exportArtboard(id: string) {
     if (!runtimeUrl) return void run(() => { throw new GridError("Couldn't load the 3D runtime from the Weft server, so this page's 3D models wouldn't draw. Is the server running?"); });
   }
   const storybookFonts = await loadStorybookFonts(storybookGlobals(doc, id), fetchStylesheet);
-  const html = run(() => exportArtboardHTML(doc, id, { assetUrl, runtimeUrl, storybookFonts }));
+  const html = run(() => exportArtboardHTML(doc, id, { classes: true, assetUrl, runtimeUrl, storybookFonts }));
   if (html) download(`${fileName(doc.getNode(id)?.name ?? 'artboard')}.html`, html, 'text/html');
 }

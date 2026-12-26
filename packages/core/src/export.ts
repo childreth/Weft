@@ -6,13 +6,15 @@ import { defaultSlotName, flattenTree } from './components';
 import { compileTokensCSS, type TokenSet } from './tokens';
 import { googleFontsCSSUrl } from './fonts';
 import { assetName, loadableSrc } from './assets';
+import { canBreakLines, compileStyleClasses, keepsWhiteSpace, type StyleClasses } from './style-classes';
 import { sanitizeStorybookCss, sanitizeStorybookHtml, storybookPageCss, storybookSlots } from './storybook';
 
 /**
- * Standalone HTML for one artboard: the same tokens, reset, inline styles and
+ * Standalone HTML for one artboard: the same tokens, reset, styles and
  * breakpoint rules the canvas renders, with breakpoints as `@media` queries
- * (the page is as wide as the artboard). The base for code export, and what
- * the server screenshots for agents.
+ * (the page is as wide as the artboard). Two forms that must draw the same:
+ * with `classes`, the page people and agents export; without, the one the
+ * server screenshots, measures and tests, which finds layers by `data-gf-id`.
  */
 
 const escapeText = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -34,7 +36,16 @@ function styleAttr(node: SceneTree, isRoot: boolean): string {
 
 type AssetUrl = (name: string) => string | undefined;
 
-function renderNode(node: SceneTree, isRoot: boolean, assetUrl: AssetUrl, slotAttr?: string): string {
+interface RenderContext {
+  assetUrl: AssetUrl;
+  /** Set when styles go in a stylesheet; layers then carry a class instead of their id and inline styles. */
+  classes?: StyleClasses;
+  /** Some layer on the page keeps white space, so only flex and grid layers may break lines. */
+  preserved?: boolean;
+}
+
+function renderNode(node: SceneTree, isRoot: boolean, ctx: RenderContext, slotAttr?: string, depth = 0): string {
+  const { assetUrl, classes } = ctx;
   const attributes: Record<string, string> = { ...node.attributes };
   if (attributes.src !== undefined) {
     // Asset refs become the caller's URLs; sources nothing may load (old remote URLs) are dropped.
@@ -50,7 +61,10 @@ function renderNode(node: SceneTree, isRoot: boolean, assetUrl: AssetUrl, slotAt
   const slotPart = slotAttr ? ` slot="${escapeAttr(slotAttr)}"` : '';
   // A layer drawn for an instance has no id of its own; its override rules find it by the component layer it comes from.
   const mark = node.source !== undefined ? `data-gf-src="${escapeAttr(node.source)}"` : `data-gf-id="${escapeAttr(node.id)}"`;
-  const open = `<${node.tag} ${mark}${slotPart}${theme}${attrs}${styleAttr(node, isRoot)}>`;
+  const className = classes?.classOf(node);
+  const open = classes
+    ? `<${node.tag}${className ? ` class="${className}"` : ''}${slotPart}${theme}${attrs}>`
+    : `<${node.tag} ${mark}${slotPart}${theme}${attrs}${styleAttr(node, isRoot)}>`;
   if (VOID_TAGS.has(node.tag)) return open;
   if (node.storybook) {
     const snap = node.storybook.snapshot;
@@ -76,7 +90,7 @@ function renderNode(node: SceneTree, isRoot: boolean, assetUrl: AssetUrl, slotAt
               .map((c) => {
                 const target = c.slot && slots.includes(c.slot) ? c.slot : defaultSlot;
                 const childSlotAttr = target && target !== 'children' ? target : undefined;
-                return renderNode(c, false, assetUrl, childSlotAttr);
+                return renderNode(c, false, ctx, childSlotAttr, depth);
               })
               .join('')
           : '';
@@ -91,11 +105,18 @@ function renderNode(node: SceneTree, isRoot: boolean, assetUrl: AssetUrl, slotAt
     const h = snap?.height ?? 44;
     return `${open}<div style="display:flex;align-items:center;justify-content:center;width:${w}px;height:${h}px;border:1px dashed #64748b;border-radius:6px;font:12px/1.2 sans-serif;color:#64748b;padding:4px 8px;box-sizing:border-box;">${escapeText(node.storybook.title ?? node.storybook.storyId)}</div></${node.tag}>`;
   }
-  const inner = node.type === 'text' ? escapeText(node.text ?? '') : node.children.map((c) => renderNode(c, false, assetUrl)).join('');
+  if (classes && node.type !== 'text' && canBreakLines(node, Boolean(ctx.preserved))) {
+    const pad = '  '.repeat(depth + 1);
+    const lines = node.children.map((c) => `${pad}${renderNode(c, false, ctx, undefined, depth + 1)}\n`);
+    return `${open}\n${lines.join('')}${'  '.repeat(depth)}</${node.tag}>`;
+  }
+  const inner = node.type === 'text' ? escapeText(node.text ?? '') : node.children.map((c) => renderNode(c, false, ctx, undefined, depth)).join('');
   return `${open}${inner}</${node.tag}>`;
 }
 
 export interface ArtboardHTMLOptions {
+  /** Styles as shared, named classes in the page's `<style>`, without the editor's layer ids: the page to hand to someone. */
+  classes?: boolean;
   tokens?: TokenSet;
   /** Render at this width instead of the artboard's (e.g. 390 to preview mobile). */
   width?: number;
@@ -137,6 +158,7 @@ export function exportArtboardHTML(doc: GridDocument, artboardId: string, option
   const set = doc.tokenSet(options.tokens);
   const used = new Set(subtree.flatMap((n) => n.theme ?? []));
   const modes = Object.fromEntries(Object.entries(set.modes ?? {}).filter(([name]) => used.has(name)));
+  const classes = options.classes ? compileStyleClasses(tree, ['weft-artboard', 'weft-sb-root']) : undefined;
   const css = [
     storybookPageCss(subtree.map((n) => n.storybook?.snapshot?.globalCss), options.storybookFonts),
     compileTokensCSS({ ...set, modes }, ':root', (mode) => `[data-theme="${mode}"]`),
@@ -145,8 +167,7 @@ export function exportArtboardHTML(doc: GridDocument, artboardId: string, option
     has3D ? 'weft-3d { display: block; position: relative; }' : '',
     hasTilt ? TILT_CSS : '',
     `.weft-artboard { width: ${width}px; height: ${height}; overflow: ${rootTilt ? 'visible' : 'hidden'}; }`,
-    compileBreakpointCSS(subtree),
-    compileStateCSS(subtree),
+    ...(classes ? [classes.css] : [compileBreakpointCSS(subtree), compileStateCSS(subtree)]),
   ]
     .filter(Boolean)
     .join('\n');
@@ -161,7 +182,7 @@ ${css}
 </style>
 </head>
 <body>
-<div class="weft-artboard">${renderNode(tree, true, options.assetUrl ?? ((name) => `assets/${name}`))}</div>${runtimeScript}${tiltScript}
+<div class="weft-artboard">${classes ? '\n' : ''}${renderNode(tree, true, { assetUrl: options.assetUrl ?? ((name) => `assets/${name}`), classes, preserved: keepsWhiteSpace(tree) })}${classes ? '\n' : ''}</div>${runtimeScript}${tiltScript}
 </body>
 </html>
 `;

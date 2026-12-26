@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
+import { markLayers } from './exported';
 
 test('a theme restyles a copy of an artboard from the Inspector, a section can take its own, and undo resets it', async ({ page }) => {
   await page.goto('/?ephemeral');
@@ -195,6 +196,7 @@ test('an exported page shows themes exactly as the canvas does, nested ones and 
 
   const exported = await context.newPage();
   await exported.setContent(html, { waitUntil: 'load' });
+  await markLayers(page, board!, exported);
   const values = await themedValues(exported, 'page');
 
   // The themes really differ here, so matching means something.

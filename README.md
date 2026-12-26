@@ -65,7 +65,7 @@ The repo's `.mcp.json` already registers it for Claude Code. Agents are told to 
 | `undo_agent_change` | Revert that agent's last call |
 | `select_nodes` | Select and zoom to nodes in every open editor |
 | `test_flow` | Clicks, types and checks through an artboard's exported page in headless Chromium (popovers, dialogs, details, selects and forms run natively; links to other artboards open them), finding elements by role and name, label, text or node id; returns each step's result, stopping at the first failure, the ARIA snapshot where it ended, console errors and screenshots on request. No editor needed |
-| `export_html` | An artboard as a standalone HTML page (the page `get_screenshot` renders) |
+| `export_html` | An artboard as a standalone HTML page that looks the same as `get_screenshot`, with styles as classes named after the layers |
 | `import_model` | Fetch a binary glTF 2.0 (`.glb`) model from a public http(s) URL into the asset store (same address checks as `import_image`, up to 50 MB) and return its `src` (`asset:….glb`) and a `<weft-3d>` node to copy |
 | `import_image` | Fetch an image from a public http(s) URL into the image store and return its `src` (`asset:…`), pixel size and an `img` node to copy. The bytes never pass through the model, and the image is local afterwards. Addresses on this machine or a private network are refused |
 | `import_file` | Add the artboards (and fonts) from a saved `.weft` document's JSON, beside the existing ones, in one undoable step |
@@ -181,7 +181,7 @@ What to improve next: **Storybook**, **components**, **rendering**, and **export
   - [ ] Later: a script per artboard, then code components; code runs only while interacting or in a flow test, sandboxed
 - [ ] Multiplayer beyond local; hosted server (per-token document scoping, rate limits)
 - [ ] Code export
-  - [x] Export an artboard as a standalone HTML page (Inspector button, `export_html` tool), with the artboard reset and `@media` breakpoints
+  - [x] Export an artboard as a standalone HTML page (Inspector button, `export_html` tool), with the artboard reset, styles as shared, named classes, and `@media` breakpoints
   - [x] Export an artboard, component, or frame as typed React/TSX components + semantic CSS Modules + `tokens.css` (Inspector **Export React** modal, `export_code` MCP tool), turning Weft components into reusable prop/slot components, instances into real `<Component />` calls, and Storybook layers into real component imports & JSX tags (including slotted `children` and named slot props)
   - [x] Save and open documents as `.weft` files
   - [ ] React export fixes, found by exporting 22 real artboards, type-checking them and comparing them with the HTML export in a browser:
@@ -191,7 +191,8 @@ What to improve next: **Storybook**, **components**, **rendering**, and **export
     - [ ] Live 3D and tilt come out without the code that runs them
     - [ ] Type errors in 6 of the 22: `commandfor`/`command`, `<weft-3d>`, and numeric attributes such as `rows`; and form fields with a preset value come out read-only
   - [ ] A test that type-checks exported React and compares it with the canvas in a browser (today's tests only look for strings in the code)
-  - [ ] Cleaner HTML/CSS: classes in a stylesheet instead of inline styles and `!important`, without the editor's `data-gf-*` ids
+  - [x] Cleaner HTML/CSS: classes in a stylesheet instead of inline styles and `!important`, without the editor's `data-gf-*` ids
+  - [ ] Exported pages that fit the screen: the page keeps the artboard's width (`.weft-artboard { width: 1280px }`), so its breakpoints apply on a phone but it doesn't get narrower
   - [ ] More frameworks: split the exporter into a framework-neutral description of a component (props, slots, styles) and a small writer for each target. Web Components first, since they work in any framework, then Vue and Svelte. A design made of Storybook components exports to the framework those components are written in
   - [ ] Bundle font files, images and exported React files into a zip so exported pages work offline
 - [x] Google Fonts: searchable typeface picker from a bundled catalog (no API key); a document-level font list (synced, undoable, MCP tool) that generates `--font-family-*` tokens; the editor loads fonts with one `<link>` in the main page, since fonts declared inside shadow roots are ignored; export ships the same `<link>`. Font files are cached in `.weft-data/fonts/` after first use, so documents work offline. Later: italics, and bundling font files into export
@@ -212,6 +213,7 @@ What to improve next: **Storybook**, **components**, **rendering**, and **export
 
 ## Changelog
 
+- **2026-12-26:** **Export HTML** and `export_html` write styles as classes in the page's `<style>` (core `style-classes.ts`), not inline on every layer. Classes are named after the layers (`.plan-card`, `.mileage-stat-text`), layers that look the same share one, breakpoints and states no longer need `!important`, the editor's `data-gf-*` ids are gone, and the HTML is indented wherever that can't add a space. Pages look the same as before. Screenshots, `get_layout` and `test_flow` still use the inline form, which finds layers by id.
 - **2026-12-26:** Roadmap: Storybook, components, rendering and export are what to improve next, with the React export's known bugs, cleaner HTML/CSS, and exporting to frameworks other than React.
 - **2026-12-26:** **Colors in use** in the Design view: with a frame or several layers selected, every color set in them and the layers inside, most used first. Pointing at one outlines the layers using it on the canvas, its number selects them, and picking another color changes it everywhere there as one undo step: in borders, shadows, gradients and `color-mix()` tints, at every screen size and in every state, and in the color props of component instances. Colors an instance or a Storybook layer takes from its component aren't listed. New in core: `used-colors.ts`
 - **2026-12-25:** Type controls in the Design view: **font** (the document's roles first, then its fonts and Google Fonts), **size**, **weight** (only the ones the font has; picking one the document doesn't load yet loads it), **line height** (up to 4 is a multiple of the text size, more is px), **letter spacing** (a % becomes the same amount in em), alignment, case, italic, underline and strikethrough with their color, style, thickness and offset, **text wrap** (wrap, balance, pretty, nowrap) and **max lines**, which cuts text off with an ellipsis. A box can set the type the layers inside start from. New in core: `text-lines.ts` (the properties that wrap and cut off text, read and written as one thing) and a `decoration` family in `style-families.ts`

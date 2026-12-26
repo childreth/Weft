@@ -1804,7 +1804,7 @@ export function createMcpServer(
     {
       title: 'Export an artboard as HTML',
       description:
-        'Returns an artboard as a standalone HTML page: tokens, reset, styles, breakpoints as @media rules and states (:hover…), with the document\'s Google Fonts linked. The same page get_screenshot renders. Use it when the user wants the code.',
+        'Returns an artboard as a standalone HTML page: tokens, reset, styles as classes named after the layers, breakpoints as @media rules and states (:hover…), with the document\'s Google Fonts linked. It looks the same as get_screenshot. Use it when the user wants the code.',
       inputSchema: {
         doc: docParam,
         id: z.string().optional().describe('Artboard id; defaults to the first artboard'),
@@ -1819,7 +1819,7 @@ export function createMcpServer(
         if (!targetId) return fail('This document has no artboards');
         agent.look([targetId], `Exporting ${nameOf(room, targetId)}`);
         const storybookFonts = await loadStorybookFonts(storybookGlobals(room.doc, targetId), (url) => services.images.stylesheet(url));
-        return { content: [{ type: 'text', text: exportArtboardHTML(room.doc, targetId, { storybookFonts }) }] };
+        return { content: [{ type: 'text', text: exportArtboardHTML(room.doc, targetId, { classes: true, storybookFonts }) }] };
       } catch (err) {
         if (err instanceof GridError) return fail(err.message);
         throw err;
