@@ -1214,3 +1214,76 @@ button.gf-badge.is-active { box-shadow: inset 0 0 0 1px currentColor; }
   color: var(--ui-warn);
   font-size: 13px;
 }
+
+/* Inspector, Design view */
+.gf-dz-view { padding: 8px 12px; border-bottom: 1px solid var(--ui-border); }
+.gf-dz-segmented { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 2px; padding: 2px; border-radius: 6px; background: var(--ui-panel-2); }
+.gf-dz-segmented button { display: grid; place-items: center; height: 24px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--ui-text-muted); font: inherit; cursor: pointer; }
+.gf-dz-segmented button:hover { color: var(--ui-text); }
+.gf-dz-segmented button[aria-pressed="true"] { background: var(--ui-border); color: var(--ui-text); }
+.gf-dz :is(button, select):focus-visible, .gf-dz-view button:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 1px; }
+
+.gf-dz-group { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.gf-dz-label { display: flex; align-items: center; gap: 6px; color: var(--ui-text-muted); font-size: 11px; }
+.gf-dz-fields { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; align-items: start; }
+.gf-dz-fields:has(> .gf-dz-icon) { grid-auto-columns: auto; grid-template-columns: minmax(0, 1fr); }
+.gf-dz-fields:has(> .gf-dz-field ~ .gf-dz-field ~ .gf-dz-icon) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; }
+/* One by one: two rows of two, the toggle beside the first. */
+.gf-dz-fields.is-open { grid-auto-flow: row; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.gf-dz-fields.is-open:has(> .gf-dz-icon) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; }
+.gf-dz-fields.is-open > .gf-dz-icon { grid-area: 1 / 3; }
+.gf-dz-fields.is-stop { grid-template-columns: minmax(0, 1fr) 64px 24px; }
+.gf-dz-fields.is-stop > .gf-dz-icon { order: 1; }
+.gf-dz-slot:empty { display: none; }
+
+.gf-dz-field { display: flex; align-items: center; height: 26px; min-width: 0; border: 1px solid transparent; border-radius: 4px; background: var(--ui-panel-2); }
+.gf-dz-field:hover { border-color: var(--ui-border); }
+.gf-dz-field:focus-within { border-color: var(--ui-accent); }
+.gf-dz-field .gf-input { flex: 1; border: 0; background: none; padding-inline: 6px; text-overflow: ellipsis; }
+.gf-dz-field .gf-input::placeholder { color: var(--ui-text-muted); }
+.gf-dz-field.is-token .gf-input { color: var(--ui-accent); }
+.gf-dz-prefix { display: grid; place-items: center; flex: none; min-width: 16px; margin-left: 6px; color: var(--ui-text-muted); font-size: 11px; }
+.gf-dz-prefix + .gf-input { padding-left: 4px; }
+.gf-dz-token { display: grid; place-items: center; flex: none; width: 20px; height: 24px; padding: 0; border: 0; background: none; color: var(--ui-text-muted); cursor: pointer; opacity: 0; }
+.gf-dz-field:hover .gf-dz-token, .gf-dz-token:focus-visible, .gf-dz-token[aria-expanded="true"], .is-token .gf-dz-token { opacity: 1; }
+.gf-dz-token:hover, .is-token .gf-dz-token { color: var(--ui-accent); }
+.gf-dz-token svg { width: 12px; }
+.gf-dz-resolved { flex: none; color: var(--ui-text-muted); font: 11px/1.4 var(--ui-mono); }
+
+.gf-dz-color { display: flex; align-items: center; gap: 8px; height: 26px; min-width: 0; padding: 0 8px; border: 1px solid transparent; border-radius: 4px; background: var(--ui-panel-2); color: var(--ui-text); font: 11px/1.4 var(--ui-mono); text-align: left; cursor: pointer; }
+.gf-dz-color:hover { border-color: var(--ui-border); }
+.gf-dz-color > :last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gf-dz-color.is-token { color: var(--ui-accent); }
+.gf-dz-color .gf-swatch { flex: none; }
+.gf-swatch.is-wide { width: 40px; }
+.gf-dz-icon { display: grid; place-items: center; width: 24px; height: 26px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--ui-text-muted); cursor: pointer; }
+.gf-dz-icon:hover, .gf-dz-icon[aria-pressed="true"] { color: var(--ui-text); background: var(--ui-panel-2); }
+.gf-dz .gf-section-header .gf-dz-icon { height: 20px; }
+.gf-dz-choice { display: grid; min-width: 0; }
+.gf-dz-choice.has-label { grid-template-columns: 40px minmax(0, 1fr); align-items: center; gap: 4px; }
+.has-long-labels .gf-dz-choice.has-label { grid-template-columns: 70px minmax(0, 1fr); }
+.gf-dz-choice .gf-input { height: 26px; font-family: var(--ui-font); }
+.gf-dz-check { display: flex; align-items: center; gap: 6px; }
+.gf-dz-check input { margin: 0; accent-color: var(--ui-accent); }
+.gf-dz-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; align-content: start; }
+.gf-dz-link { padding: 0; border: 0; background: none; color: var(--ui-accent); font: inherit; font-size: 11px; cursor: pointer; }
+.gf-dz-link:hover { text-decoration: underline; }
+.gf-dz-actions { display: flex; gap: 12px; }
+.gf-dz-note { margin: 0; color: var(--ui-text-muted); font-size: 11px; line-height: 1.4; }
+.gf-dz-note.is-block { padding: 10px 12px; border-bottom: 1px solid var(--ui-border); }
+.gf-dz-gradient { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.gf-dz-gradient > .gf-dz-link { justify-self: start; }
+.gf-dz-more { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.gf-dz-more li { padding: 2px 6px; border-radius: 4px; background: var(--ui-panel-2); color: var(--ui-text-muted); font-size: 11px; }
+.gf-dz-more .is-override { background: var(--ui-accent-soft); color: var(--ui-text); }
+
+/* The nine places items can sit. Pressed ones become bars along the line. */
+.gf-dz-arrange { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 8px; }
+.gf-dz-pad { display: grid; grid-template: repeat(3, 1fr) / repeat(3, 1fr); height: 84px; padding: 4px; border-radius: 6px; background: var(--ui-panel-2); }
+.gf-dz-pad button { display: grid; place-items: center; padding: 0; border: 0; border-radius: 4px; background: none; cursor: pointer; }
+.gf-dz-pad button::before { content: ''; width: 3px; height: 3px; border-radius: 2px; background: var(--ui-text-muted); }
+.gf-dz-pad button:hover::before { width: 8px; height: 8px; background: var(--ui-text); }
+.gf-dz-pad button[aria-pressed="true"]::before { width: 10px; height: 10px; background: var(--ui-accent); }
+.gf-dz-pad[data-stretch-y] button[aria-pressed="true"]::before { width: 6px; height: 20px; }
+.gf-dz-pad[data-stretch-x] button[aria-pressed="true"]::before { width: 20px; height: 6px; }
+.gf-dz-pad[data-stretch-x][data-stretch-y] button[aria-pressed="true"]::before { width: 22px; height: 20px; opacity: 0.6; }

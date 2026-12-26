@@ -35,6 +35,7 @@ import { canCreateComponent, createComponent, enclosingComponentOf, sceneLookup,
 import { doc, history, recordHugHeight, run, scene, updateArtboardFrame, useNode } from '../editor/editor';
 import { useDocFonts, useDocTokens, useFlatTokens } from '../editor/fonts';
 import { exportArtboard } from '../editor/files';
+import { DesignPanel, InspectorViewSwitch } from './DesignPanel';
 import { DocumentColors } from './DocumentColors';
 import { useEditor } from '../editor/store';
 import { zoomToFit } from '../editor/viewport';
@@ -173,6 +174,7 @@ export function Inspector() {
           <DocumentTokens theme={shown} />
         </>
       )}
+      {selection.length > 0 && <InspectorViewSwitch />}
       {selection.length > 0 && <AlignSection ids={selection} />}
       {selection.length > 1 && <MultiNodeInspector key={selection.join(',')} ids={selection} />}
       {selection.length === 1 && <NodeInspector key={selection[0]} id={selection[0]!} />}
@@ -236,6 +238,7 @@ function TextStyleRow({ id, styles }: { id: string; styles: StyleMap }) {
 function NodeInspector({ id }: { id: string }) {
   const node = useNode(id);
   const component = useNode(node?.instance?.component ?? '');
+  const view = useEditor((s) => s.inspectorView);
   const [exportReactId, setExportReactId] = useState<string | null>(null);
   if (!node) return null;
 
@@ -408,38 +411,44 @@ function NodeInspector({ id }: { id: string }) {
 
       {compOwner && <PropBindingsSection node={node} componentId={compOwner} />}
 
-      <StyleSection
-        title="Styles"
-        styles={node.styles}
-        boundStyles={node.bind?.styles}
-        onToggleBind={
-          compOwner
-            ? (prop) => {
-                if (node.bind?.styles?.[prop]) {
-                  run(() => doc.updateNode(id, { bind: { styles: { [prop]: null } } }));
-                } else {
-                  const existing = new Set(Object.keys(componentPropSpecs(compOwner, sceneLookup)));
-                  const propName = suggestPropName(prop, existing);
-                  run(() => doc.updateNode(id, { bind: { styles: { [prop]: propName } } }));
-                }
-              }
-            : undefined
-        }
-        set={(prop, v) => run(() => doc.updateNode(id, { styles: { [prop]: v } }))}
-      />
+      {view === 'design' ? (
+        <DesignPanel nodes={[node]} apply={(patchFor) => updateSelected([id], (n) => ({ styles: patchFor(n) }))} />
+      ) : (
+        <>
+          <StyleSection
+            title="Styles"
+            styles={node.styles}
+            boundStyles={node.bind?.styles}
+            onToggleBind={
+              compOwner
+                ? (prop) => {
+                    if (node.bind?.styles?.[prop]) {
+                      run(() => doc.updateNode(id, { bind: { styles: { [prop]: null } } }));
+                    } else {
+                      const existing = new Set(Object.keys(componentPropSpecs(compOwner, sceneLookup)));
+                      const propName = suggestPropName(prop, existing);
+                      run(() => doc.updateNode(id, { bind: { styles: { [prop]: propName } } }));
+                    }
+                  }
+                : undefined
+            }
+            set={(prop, v) => run(() => doc.updateNode(id, { styles: { [prop]: v } }))}
+          />
 
-      {BREAKPOINTS.map((bp) => (
-        <StyleSection
-          key={bp.id}
-          title={`${bp.label} ${breakpointRange(bp)}`}
-          breakpoint={bp.id}
-          styles={node.breakpoints?.[bp.id] ?? {}}
-          set={(prop, v) => run(() => doc.updateNode(id, { breakpoints: { [bp.id]: { [prop]: v } } }))}
-          initialFor={(prop) => node.styles[prop]}
-        />
-      ))}
+          {BREAKPOINTS.map((bp) => (
+            <StyleSection
+              key={bp.id}
+              title={`${bp.label} ${breakpointRange(bp)}`}
+              breakpoint={bp.id}
+              styles={node.breakpoints?.[bp.id] ?? {}}
+              set={(prop, v) => run(() => doc.updateNode(id, { breakpoints: { [bp.id]: { [prop]: v } } }))}
+              initialFor={(prop) => node.styles[prop]}
+            />
+          ))}
 
-      <StatesSection id={id} node={node} />
+          <StatesSection id={id} node={node} />
+        </>
+      )}
     </>
   );
 }
@@ -447,6 +456,7 @@ function NodeInspector({ id }: { id: string }) {
 /** Shared-property Inspector for multi-selection (Figma/Pen.dev style: common values + Mixed). */
 function MultiNodeInspector({ ids }: { ids: readonly string[] }) {
   const nodes = useNodes(ids);
+  const view = useEditor((s) => s.inspectorView);
   const tokens = useDocTokens();
   const effectiveTheme = useEffectiveTheme(ids);
   const themeNames = Object.keys(tokens.modes ?? {}).sort();
@@ -625,24 +635,30 @@ function MultiNodeInspector({ ids }: { ids: readonly string[] }) {
         );
       })()}
 
-      <StyleSection
-        title="Styles"
-        styles={baseStyles}
-        set={(prop, v) => updateSelected(ids, () => ({ styles: { [prop]: v } }))}
-      />
+      {view === 'design' ? (
+        <DesignPanel nodes={nodes} apply={(patchFor) => updateSelected(ids, (n) => ({ styles: patchFor(n) }))} />
+      ) : (
+        <>
+          <StyleSection
+            title="Styles"
+            styles={baseStyles}
+            set={(prop, v) => updateSelected(ids, () => ({ styles: { [prop]: v } }))}
+          />
 
-      {BREAKPOINTS.map((bp) => (
-        <StyleSection
-          key={bp.id}
-          title={`${bp.label} ${breakpointRange(bp)}`}
-          breakpoint={bp.id}
-          styles={aggregateStyles(nodes.map((n) => n.breakpoints?.[bp.id] ?? {}))}
-          set={(prop, v) => updateSelected(ids, () => ({ breakpoints: { [bp.id]: { [prop]: v } } }))}
-          initialFor={initialFor}
-        />
-      ))}
+          {BREAKPOINTS.map((bp) => (
+            <StyleSection
+              key={bp.id}
+              title={`${bp.label} ${breakpointRange(bp)}`}
+              breakpoint={bp.id}
+              styles={aggregateStyles(nodes.map((n) => n.breakpoints?.[bp.id] ?? {}))}
+              set={(prop, v) => updateSelected(ids, () => ({ breakpoints: { [bp.id]: { [prop]: v } } }))}
+              initialFor={initialFor}
+            />
+          ))}
 
-      <MultiStatesSection ids={ids} nodes={nodes} initialFor={initialFor} />
+          <MultiStatesSection ids={ids} nodes={nodes} initialFor={initialFor} />
+        </>
+      )}
     </>
   );
 }
