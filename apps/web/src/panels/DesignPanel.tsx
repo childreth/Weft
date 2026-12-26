@@ -516,6 +516,29 @@ function Arrange({ flow }: { flow: 'row' | 'column' | 'grid' }) {
     />
   );
 
+  const alignItems = (
+    <Choice
+      label="Align items"
+      prefix={wraps ? 'Align items' : 'Align'}
+      value={commonValue(places.map((p) => p.align))}
+      // Items in a column have no shared line of text to sit on.
+      options={named(['stretch', ...PLACES, ...(flow === 'column' ? [] : ['baseline'])])}
+      css={familyCSS(first, cross.family, [cross.cell])}
+      onPick={(v) => apply((n) => writeFamily(cross.family, n.styles, { [cross.cell]: v }) ?? {})}
+    />
+  );
+  // In a layer that wraps, this is the one that moves its lines, so it takes the main place.
+  const alignContent = (
+    <Choice
+      label="Align content"
+      prefix="Align content"
+      value={commonValue(places.map((p) => p.lines))}
+      options={named(['stretch', ...PLACES, ...SPREADS])}
+      css={familyCSS(first, 'content', ['align'])}
+      onPick={(v) => apply((n) => writeFamily('content', n.styles, { align: v }) ?? {})}
+    />
+  );
+
   return (
     <>
       {grid && (
@@ -559,7 +582,7 @@ function Arrange({ flow }: { flow: 'row' | 'column' | 'grid' }) {
               }),
             )}
           </div>
-          <div className="gf-dz-stack">
+          <div className={`gf-dz-stack${wraps ? ' has-long-labels' : ''}`}>
             <Choice
               label={grid ? 'Justify items' : 'Justify content'}
               prefix="Justify"
@@ -568,15 +591,7 @@ function Arrange({ flow }: { flow: 'row' | 'column' | 'grid' }) {
               css={familyCSS(first, along.family, [along.cell])}
               onPick={(v) => apply((n) => writeFamily(along.family, n.styles, { [along.cell]: v }) ?? {})}
             />
-            <Choice
-              label="Align items"
-              prefix="Align"
-              value={commonValue(places.map((p) => p.align))}
-              // Items in a column have no shared line of text to sit on.
-              options={named(['stretch', ...PLACES, ...(flow === 'column' ? [] : ['baseline'])])}
-              css={familyCSS(first, cross.family, [cross.cell])}
-              onPick={(v) => apply((n) => writeFamily(cross.family, n.styles, { [cross.cell]: v }) ?? {})}
-            />
+            {wraps ? alignContent : alignItems}
             {!grid && (
               <label className="gf-dz-check" title={describePatch(setWrap(first, !wraps))}>
                 <input type="checkbox" checked={wraps} onChange={(e) => apply((n) => setWrap(n, e.target.checked))} />
@@ -584,14 +599,10 @@ function Arrange({ flow }: { flow: 'row' | 'column' | 'grid' }) {
               </label>
             )}
             {wraps && (
-              <Choice
-                label="Align content"
-                prefix="Align content"
-                value={commonValue(places.map((p) => p.lines))}
-                options={named(['stretch', ...PLACES, ...SPREADS])}
-                css={familyCSS(first, 'content', ['align'])}
-                onPick={(v) => apply((n) => writeFamily('content', n.styles, { align: v }) ?? {})}
-              />
+              <>
+                {alignItems}
+                <p className="gf-dz-note">Within each {flow}. Only shows if items differ in {flow === 'column' ? 'width' : 'height'}.</p>
+              </>
             )}
           </div>
         </div>

@@ -180,6 +180,16 @@ test('wrapped lines stay the gap apart in a taller layer, and move together', as
   await expect.poll(async () => { const [top, gap, bottom] = await room(); return gap === 8 && Math.abs(top! - bottom!) <= 1; }).toBe(true);
   await expect(pressed).toHaveAttribute('aria-label', 'Align middle left');
 
+  // While it wraps, the menu that moves the lines comes first; the other works inside each line.
+  const menus = () => layout.locator('select').evaluateAll((all) => all.map((el) => el.getAttribute('aria-label')));
+  expect(await menus()).toEqual(['Justify content', 'Align content', 'Align items']);
+  await lines.selectOption('end');
+  await expect.poll(async () => (await room()).slice(1)).toEqual([8, 0]);
+  await expect(pressed).toHaveAttribute('aria-label', 'Align bottom left');
+  await layout.getByLabel('Align items').selectOption('start');
+  expect(await styles(page, 'Actions')).toMatchObject({ alignContent: 'end', alignItems: 'start' });
+  await expect(layout.getByText('Within each row. Only shows if items differ in height.')).toBeVisible();
+
   // Every option is real, and spreading the lines is still there to choose.
   expect(await lines.evaluate((el) => [...(el as HTMLSelectElement).options].map((o) => o.value).filter((v) => !CSS.supports('align-content', v)))).toEqual([]);
   await expect(layout.getByText('Gap', { exact: true })).toBeVisible();
@@ -197,6 +207,7 @@ test('wrapped lines stay the gap apart in a taller layer, and move together', as
 
   await layout.getByLabel('Wrap').uncheck();
   expect(await styles(page, 'Actions')).not.toHaveProperty('alignContent');
+  expect(await menus()).toEqual(['Justify content', 'Align items']);
   await page.evaluate(() => window.weft.history.undo());
   expect(await styles(page, 'Actions')).toMatchObject({ flexWrap: 'wrap', alignContent: 'start' });
 });
