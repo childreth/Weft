@@ -71,12 +71,14 @@ interface Props {
 export function SelectionOverlay({ containerRef, draft, drag }: Props) {
   const selection = useEditor((s) => s.selection);
   const hoveredId = useEditor((s) => s.hoveredId);
+  const highlighted = useEditor((s) => s.highlighted);
   const zoom = useEditor((s) => s.camera.zoom);
   const activity = useEditor((s) => s.agentActivity);
   const collaborators = useEditor((s) => s.collaborators);
-  const [boxes, setBoxes] = useState<{ selected: Box[]; hover: Box | null; agent: Box[]; cursors: AgentCursor[]; drop: DropBoxes }>({
+  const [boxes, setBoxes] = useState<{ selected: Box[]; hover: Box | null; highlighted: Box[]; agent: Box[]; cursors: AgentCursor[]; drop: DropBoxes }>({
     selected: [],
     hover: null,
+    highlighted: [],
     agent: [],
     cursors: [],
     drop: NO_DROP,
@@ -92,21 +94,22 @@ export function SelectionOverlay({ containerRef, draft, drag }: Props) {
     camera: ReturnType<typeof useEditor.getState>['camera'] | null;
     selection: typeof selection;
     hoveredId: typeof hoveredId;
+    highlighted: typeof highlighted;
     activity: typeof activity;
     collaborators: typeof collaborators;
     drag: typeof drag;
   } | null>(null);
 
   const hasAgents = collaborators.some((c) => c.kind === 'agent');
-  const needsMeasurement = selection.length > 0 || hoveredId !== null || (activity?.ids.length ?? 0) > 0 || hasAgents || drag !== null;
+  const needsMeasurement = selection.length > 0 || hoveredId !== null || highlighted.length > 0 || (activity?.ids.length ?? 0) > 0 || hasAgents || drag !== null;
 
   const measureAll = () => {
     const camera = useEditor.getState().camera;
-    lastMeasuredInputs.current = { camera, selection, hoveredId, activity, collaborators, drag };
+    lastMeasuredInputs.current = { camera, selection, hoveredId, highlighted, activity, collaborators, drag };
     if (!needsMeasurement) {
       const last = lastRef.current;
-      if (last.selected.length || last.hover || last.agent.length || last.cursors.length || !sameDrop(last.drop, NO_DROP)) {
-        lastRef.current = { selected: [], hover: null, agent: [], cursors: [], drop: NO_DROP };
+      if (last.selected.length || last.hover || last.highlighted.length || last.agent.length || last.cursors.length || !sameDrop(last.drop, NO_DROP)) {
+        lastRef.current = { selected: [], hover: null, highlighted: [], agent: [], cursors: [], drop: NO_DROP };
         skipNextLayoutMeasure.current = true;
         setBoxes(lastRef.current);
       }
@@ -125,6 +128,7 @@ export function SelectionOverlay({ containerRef, draft, drag }: Props) {
     };
     const selected = selection.map(measure).filter((b): b is Box => b !== null);
     const hover = hoveredId && !selection.includes(hoveredId) ? measure(hoveredId) : null;
+    const pointedOut = highlighted.map(measure).filter((b): b is Box => b !== null);
     const agent = (activity?.ids ?? []).map(measure).filter((b): b is Box => b !== null);
     const cursors = hasAgents ? measureCursors(measure, c) : [];
     const drop = drag ? measureDragBoxes(drag, measure, c) : NO_DROP;
@@ -132,11 +136,12 @@ export function SelectionOverlay({ containerRef, draft, drag }: Props) {
     if (
       !sameBoxes(selected, last.selected) ||
       !sameBox(hover, last.hover) ||
+      !sameBoxes(pointedOut, last.highlighted) ||
       !sameBoxes(agent, last.agent) ||
       !sameCursors(cursors, last.cursors) ||
       !sameDrop(drop, last.drop)
     ) {
-      lastRef.current = { selected, hover, agent, cursors, drop };
+      lastRef.current = { selected, hover, highlighted: pointedOut, agent, cursors, drop };
       skipNextLayoutMeasure.current = true;
       setBoxes(lastRef.current);
     }
@@ -182,6 +187,7 @@ export function SelectionOverlay({ containerRef, draft, drag }: Props) {
       prev.camera === useEditor.getState().camera &&
       prev.selection === selection &&
       prev.hoveredId === hoveredId &&
+      prev.highlighted === highlighted &&
       prev.activity === activity &&
       prev.collaborators === collaborators &&
       prev.drag === drag
@@ -259,6 +265,7 @@ export function SelectionOverlay({ containerRef, draft, drag }: Props) {
           </div>
         </Fragment>
       ))}
+      {boxes.highlighted.map((b, i) => <div key={i} className="gf-box gf-box-highlighted" data-testid="color-highlight" style={boxStyle(b)} />)}
       {boxes.hover && <div className="gf-box gf-box-hover" style={boxStyle(boxes.hover)} />}
       {!drag &&
         boxes.selected.map((b, i) => <div key={i} className="gf-box gf-box-selected" style={boxStyle(b)} />)}

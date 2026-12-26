@@ -60,6 +60,7 @@ import {
 } from './designControls';
 import { MIXED, commonValue } from './multiSelect';
 import { styleLabel } from './StylePicker';
+import { ColorsSection } from './DesignColors';
 import { TypeSection, typeProps } from './DesignType';
 
 /**
@@ -731,6 +732,7 @@ export function DesignPanel({ nodes, apply }: { nodes: readonly SceneNode[]; app
         <BorderSection />
         <OutlineSection />
         <CornersSection />
+        <ColorsSection />
         <MoreSection container={container} />
       </div>
     </PanelContext.Provider>
