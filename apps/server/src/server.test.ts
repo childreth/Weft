@@ -925,7 +925,7 @@ describe('MCP tools', () => {
     await call('update_nodes', { doc: 'states', updates: [{ id: button.id, states: { focus: { outline: '2px solid var(--color-primary)' }, hover: null } }] });
     const { data: after } = await call('get_canvas', { doc: 'states', rootId: button.id });
     expect(after.nodes[0].states).toEqual({ focus: { outline: '2px solid var(--color-primary)' } });
-    expect((await call('export_html', { doc: 'states', id: page })).text).toContain(`[data-gf-id="${button.id}"]:focus-visible {`);
+    expect((await call('export_html', { doc: 'states', id: page })).text).toMatch(/\n\.[\w-]+:focus-visible \{\n  outline: 2px solid var\(--color-primary\);/);
     const bad = await call('update_nodes', { doc: 'states', updates: [{ id: button.id, states: { disabled: { opacity: '0.5' } } }] });
     expect(bad.isError).toBe(true);
   });

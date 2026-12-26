@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
+import { markLayers } from './exported';
 
 async function open(page: Page) {
   await page.goto('/?ephemeral');
@@ -149,6 +150,7 @@ test('the Type panel changes a role for the document or one theme, and clearing 
   const html = await readFile(await (await exporting).path(), 'utf8');
   const exported = await context.newPage();
   await exported.setContent(html, { waitUntil: 'load' });
+  await markLayers(page, posterBoard!, exported);
   expect(await computed(exported, posterH1!)).toEqual(await computed(page, posterH1!));
   expect(lightBoard).toBeTruthy();
 });

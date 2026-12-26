@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 import { startExampleStorybook } from '../../../examples/storybook/server.mjs';
+import { markLayers } from './exported';
 
 let sb: { url: string; close: () => Promise<void> };
 
@@ -249,6 +250,7 @@ test('a captured component loads its fonts without restyling the editor or the e
     const html = await readFile(await (await downloading).path(), 'utf8');
     const view = await context.newPage();
     await view.setContent(html);
+    await markLayers(page, await page.evaluate(() => window.weft.doc.getChildren(null)[0]!.id), view);
     const layers = await view.evaluate(() =>
       [...document.querySelectorAll('[data-gf-id]')]
         .map((el) => [el.getAttribute('data-gf-id')!, getComputedStyle(el)] as const)
